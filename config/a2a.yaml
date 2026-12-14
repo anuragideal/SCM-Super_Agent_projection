@@ -1,0 +1,9 @@
+# Overlay: every specialist agent is reached over A2A (start them with `scm-agents serve-all`
+# or one per process with `scm-agents serve-agent <name>`). The MCP server runs over HTTP.
+#   scm-agents --config config/a2a.yaml ask "..."
+mcp:
+  transport: http
+agents:
+  inventory: {mode: a2a, url: "http://127.0.0.1:9101"}
+  safety_stock: {mode: a2a, url: "http://127.0.0.1:9102"}
+  forecast: {mode: a2a, url: "http://127.0.0.1:9103"}

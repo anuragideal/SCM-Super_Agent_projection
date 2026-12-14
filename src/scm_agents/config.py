@@ -1,0 +1,188 @@
+"""Typed, layered configuration.
+
+Order of precedence (last wins):
+    packaged ``config/default.yaml``  ->  user YAML file(s)  ->  ``SCM__*`` environment variables
+
+Inside YAML, ``${VAR}`` and ``${VAR:-default}`` are expanded from the environment.
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+import re
+from pathlib import Path
+from datetime import date
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, Field
+
+ENV_PREFIX = "SCM__"
+_ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "default.yaml"
+
+
+# --------------------------------------------------------------------------- models
+class AppSettings(BaseModel):
+    name: str = "scm-super-agent"
+    log_level: str = "INFO"
+    report_dir: str = "reports"
+
+
+class LLMConfig(BaseModel):
+    enabled: bool = True
+    provider: str = "openai"
+    model: str = "gpt-oss:20b"
+    max_tokens: int = 16000
+    effort: str | None = "medium"
+    structured_output_method: Literal["json_schema", "function_calling"] = "json_schema"
+    max_anomalies_per_call: int = 25
+    max_anomalies_to_reason: int = 50
+    timeout_seconds: float = 300
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class SyntheticConfig(BaseModel):
+    path: str = "data/synthetic"
+    regenerate: bool = False
+    seed: int = 42
+    n_items: int = 40
+    n_dcs: int = 3
+    stores_per_dc: int = 6
+    history_days: int = 120
+    forecast_horizon_days: int = 28
+    as_of_date: date | None = None
+    anomaly_rates: dict[str, float] = Field(default_factory=dict)
+
+
+class BigQueryConfig(BaseModel):
+    project: str = ""
+    dataset: str = ""
+    location: str = "US"
+    max_rows: int = 500_000
+    tables: dict[str, str] = Field(default_factory=dict)
+    columns: dict[str, dict[str, str]] = Field(default_factory=dict)
+
+
+class DataSourceConfig(BaseModel):
+    type: str = "synthetic"
+    synthetic: SyntheticConfig = Field(default_factory=SyntheticConfig)
+    bigquery: BigQueryConfig = Field(default_factory=BigQueryConfig)
+
+
+class MetricsConfig(BaseModel):
+    demand_lookback_days: int = 28
+    forecast_accuracy_lookback_days: int = 28
+    spike_window_days: int = 7
+    overdue_grace_days: int = 2
+
+
+class MCPConfig(BaseModel):
+    transport: Literal["inprocess", "stdio", "http"] = "inprocess"
+    http_url: str = "http://127.0.0.1:8100/mcp"
+    host: str = "127.0.0.1"
+    port: int = 8100
+    stdio_command: list[str] = Field(default_factory=lambda: ["python", "-m", "scm_agents.mcp_server"])
+
+
+class RuleConfig(BaseModel):
+    name: str
+    type: str | None = None          # registered rule type; defaults to ``name``
+    class_path: str | None = None    # or an importable "module:Class"
+    enabled: bool = True
+    severity: Literal["low", "medium", "high", "critical"] = "medium"
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentConfig(BaseModel):
+    enabled: bool = True
+    class_path: str
+    mode: Literal["local", "a2a"] = "local"
+    url: str | None = None
+    host: str = "127.0.0.1"
+    port: int | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    rules: list[RuleConfig] = Field(default_factory=list)
+
+
+class OrchestratorConfig(BaseModel):
+    routing: Literal["llm", "keyword", "all"] = "llm"
+    host: str = "127.0.0.1"
+    port: int = 9100
+    keyword_routes: dict[str, list[str]] = Field(default_factory=dict)
+    item_id_pattern: str = r"SKU-\d+"
+    location_id_pattern: str = r"(?:ST|DC)-\d+"
+    max_anomalies_in_answer: int = 40
+
+
+class AppConfig(BaseModel):
+    app: AppSettings = Field(default_factory=AppSettings)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    data_source: DataSourceConfig = Field(default_factory=DataSourceConfig)
+    metrics: MetricsConfig = Field(default_factory=MetricsConfig)
+    mcp: MCPConfig = Field(default_factory=MCPConfig)
+    agents: dict[str, AgentConfig] = Field(default_factory=dict)
+    orchestrator: OrchestratorConfig = Field(default_factory=OrchestratorConfig)
+
+    def enabled_agents(self) -> dict[str, AgentConfig]:
+        return {name: cfg for name, cfg in self.agents.items() if cfg.enabled}
+
+
+# --------------------------------------------------------------------------- loading
+def _expand_env(value: Any, environ: dict[str, str]) -> Any:
+    if isinstance(value, str):
+        def repl(m: re.Match[str]) -> str:
+            return environ.get(m.group(1), m.group(2) if m.group(2) is not None else "")
+        return _ENV_PATTERN.sub(repl, value)
+    if isinstance(value, dict):
+        return {k: _expand_env(v, environ) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_expand_env(v, environ) for v in value]
+    return value
+
+
+def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Recursively merge ``override`` into a copy of ``base`` (dicts merge, everything else replaces)."""
+    out = copy.deepcopy(base)
+    for key, val in override.items():
+        if isinstance(val, dict) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], val)
+        else:
+            out[key] = copy.deepcopy(val)
+    return out
+
+
+def _env_overrides(environ: dict[str, str]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, raw in environ.items():
+        if not key.startswith(ENV_PREFIX):
+            continue
+        path = [p.lower() for p in key[len(ENV_PREFIX):].split("__") if p]
+        if not path:
+            continue
+        node = result
+        for part in path[:-1]:
+            node = node.setdefault(part, {})
+        node[path[-1]] = yaml.safe_load(raw) if raw != "" else ""
+    return result
+
+
+def load_config(
+    *paths: str | Path,
+    overrides: dict[str, Any] | None = None,
+    environ: dict[str, str] | None = None,
+    include_defaults: bool = True,
+) -> AppConfig:
+    """Load configuration from the packaged defaults, extra YAML files, env vars and ``overrides``."""
+    data: dict[str, Any] = {}
+    files = ([DEFAULT_CONFIG_PATH] if include_defaults else []) + [Path(p) for p in paths if p]
+    for path in files:
+        with open(path, encoding="utf-8") as fh:
+            data = deep_merge(data, yaml.safe_load(fh) or {})
+    env = dict(os.environ if environ is None else environ)
+    data = _expand_env(data, env)
+    data = deep_merge(data, _env_overrides(env))
+    if overrides:
+        data = deep_merge(data, overrides)
+    return AppConfig.model_validate(data)

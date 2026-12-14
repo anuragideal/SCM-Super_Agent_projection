@@ -1,0 +1,376 @@
+"""Synthetic supply chain data with deliberately planted anomalies.
+
+The generator writes one CSV per logical table plus ``planted_anomalies.csv`` (the answer
+key), so detection rules and the LLM reasoning can be tested against known ground truth
+before switching the data source to BigQuery.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import date, timedelta
+from pathlib import Path
+from statistics import NormalDist
+
+import numpy as np
+import pandas as pd
+
+from scm_agents.config import SyntheticConfig
+from scm_agents.data.base import DATE_COLUMNS, DataSource, Filters, TableName
+
+log = logging.getLogger(__name__)
+
+CATEGORIES = ["Beverages", "Snacks", "Household", "Personal Care", "Frozen", "Dairy", "Produce", "Pet"]
+REGIONS = ["North", "South", "East", "West", "Central"]
+ANSWER_KEY = "planted_anomalies"
+
+
+class SyntheticDataGenerator:
+    """Creates a consistent, seeded data set for items x stores x DCs."""
+
+    def __init__(self, cfg: SyntheticConfig):
+        self.cfg = cfg
+        self.rng = np.random.default_rng(cfg.seed)
+        self.as_of = cfg.as_of_date or date.today()
+        self.planted: list[dict] = []
+
+    # ------------------------------------------------------------------ public
+    def generate(self) -> dict[str, pd.DataFrame]:
+        items = self._items()
+        locations = self._locations()
+        stores = locations[locations.location_type == "store"]
+        dcs = locations[locations.location_type == "dc"]
+
+        rates = self._base_rates(items, stores)                   # item x store daily demand
+        sales, forecast = self._sales_and_forecast(rates)
+        ss = self._safety_stock(items, locations, rates)
+        snapshot, transit = self._inventory(items, stores, dcs, rates, ss)
+
+        tables = {
+            "items": items,
+            "locations": locations,
+            "sales_history": sales,
+            "forecast": forecast,
+            "safety_stock": ss,
+            "inventory_snapshot": snapshot,
+            "in_transit": transit,
+        }
+        self._plant_anomalies(tables, rates)
+        tables[ANSWER_KEY] = pd.DataFrame(self.planted)
+        return tables
+
+    def write(self, path: str | Path) -> dict[str, pd.DataFrame]:
+        tables = self.generate()
+        out = Path(path)
+        out.mkdir(parents=True, exist_ok=True)
+        for name, df in tables.items():
+            df.to_csv(out / f"{name}.csv", index=False)
+        log.info("Synthetic data written to %s (%s planted anomalies)", out, len(self.planted))
+        return tables
+
+    # ------------------------------------------------------------------ master data
+    def _items(self) -> pd.DataFrame:
+        n = self.cfg.n_items
+        return pd.DataFrame(
+            {
+                "item_id": [f"SKU-{i:04d}" for i in range(1, n + 1)],
+                "item_name": [f"Item {i:04d}" for i in range(1, n + 1)],
+                "category": self.rng.choice(CATEGORIES, n),
+                "unit_cost": np.round(self.rng.uniform(1.5, 45.0, n), 2),
+                "vendor_lead_time_days": self.rng.integers(7, 22, n),
+            }
+        )
+
+    def _locations(self) -> pd.DataFrame:
+        rows = []
+        for d in range(1, self.cfg.n_dcs + 1):
+            dc_id = f"DC-{d:02d}"
+            region = REGIONS[(d - 1) % len(REGIONS)]
+            rows.append({"location_id": dc_id, "location_type": "dc", "parent_dc_id": None, "region": region})
+            for s in range(1, self.cfg.stores_per_dc + 1):
+                rows.append(
+                    {
+                        "location_id": f"ST-{d:02d}{s:02d}",
+                        "location_type": "store",
+                        "parent_dc_id": dc_id,
+                        "region": region,
+                    }
+                )
+        return pd.DataFrame(rows)
+
+    def _base_rates(self, items: pd.DataFrame, stores: pd.DataFrame) -> pd.DataFrame:
+        item_pop = self.rng.lognormal(mean=0.6, sigma=0.8, size=len(items))
+        store_size = self.rng.uniform(0.6, 1.6, size=len(stores))
+        grid = pd.MultiIndex.from_product([items.item_id, stores.location_id], names=["item_id", "location_id"])
+        rate = np.outer(item_pop, store_size).ravel()
+        df = grid.to_frame(index=False)
+        df["rate"] = np.clip(rate, 0.05, 40)
+        df["parent_dc_id"] = df.location_id.map(stores.set_index("location_id").parent_dc_id)
+        return df
+
+    # ------------------------------------------------------------------ demand
+    def _sales_and_forecast(self, rates: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+        hist_days = self.cfg.history_days
+        start = self.as_of - timedelta(days=hist_days)
+        hist_dates = pd.date_range(start, periods=hist_days, freq="D")
+        all_dates = pd.date_range(start, periods=hist_days + self.cfg.forecast_horizon_days, freq="D")
+        weekly = np.array([0.9, 0.85, 0.9, 1.0, 1.15, 1.3, 1.1])  # Mon..Sun
+
+        n_pairs = len(rates)
+        season_all = weekly[all_dates.day_of_week.values]
+        expected = np.outer(rates.rate.values, season_all)                  # pairs x days
+        units = self.rng.poisson(expected[:, :hist_days])
+        fcst_noise = self.rng.normal(1.0, 0.08, size=expected.shape)
+        fcst = np.round(np.clip(expected * fcst_noise, 0, None), 2)
+
+        sales = pd.DataFrame(
+            {
+                "date": np.tile(hist_dates.values, n_pairs),
+                "item_id": np.repeat(rates.item_id.values, hist_days),
+                "location_id": np.repeat(rates.location_id.values, hist_days),
+                "units": units.ravel(),
+            }
+        )
+        forecast = pd.DataFrame(
+            {
+                "date": np.tile(all_dates.values, n_pairs),
+                "item_id": np.repeat(rates.item_id.values, len(all_dates)),
+                "location_id": np.repeat(rates.location_id.values, len(all_dates)),
+                "forecast_units": fcst.ravel(),
+            }
+        )
+        return sales, forecast
+
+    # ------------------------------------------------------------------ policy
+    def _safety_stock(self, items: pd.DataFrame, locations: pd.DataFrame, rates: pd.DataFrame) -> pd.DataFrame:
+        rows = []
+        vendor_lt = items.set_index("item_id").vendor_lead_time_days
+        dc_rate = rates.groupby(["item_id", "parent_dc_id"]).rate.sum()
+        for r in rates.itertuples():
+            lt = int(self.rng.integers(2, 5))
+            rows.append(self._ss_row(r.item_id, r.location_id, r.rate, lt, 0.5, 0.95))
+        for (item_id, dc_id), rate in dc_rate.items():
+            lt = int(vendor_lt[item_id])
+            rows.append(self._ss_row(item_id, dc_id, rate, lt, lt * 0.2, 0.98))
+        return pd.DataFrame(rows)
+
+    def _ss_row(self, item_id: str, loc: str, rate: float, lt: int, lt_std: float, sl: float) -> dict:
+        sigma_d = np.sqrt(rate) * 1.1  # Poisson-ish demand + weekly seasonality
+        z = NormalDist().inv_cdf(sl)
+        rec = z * np.sqrt(lt * sigma_d**2 + (rate**2) * lt_std**2)
+        configured = max(1.0, round(rec * self.rng.uniform(0.9, 1.1)))
+        return {
+            "item_id": item_id,
+            "location_id": loc,
+            "service_level": sl,
+            "safety_stock_units": configured,
+            "lead_time_days": lt,
+            "lead_time_std_days": round(lt_std, 2),
+        }
+
+    # ------------------------------------------------------------------ inventory
+    def _inventory(self, items, stores, dcs, rates, ss) -> tuple[pd.DataFrame, pd.DataFrame]:
+        ss_idx = ss.set_index(["item_id", "location_id"]).safety_stock_units
+        snap_rows, transit_rows = [], []
+        ship_no = 0
+
+        for r in rates.itertuples():
+            ss_units = ss_idx[(r.item_id, r.location_id)]
+            on_hand = int(round(ss_units + r.rate * self.rng.uniform(4, 14)))
+            snap_rows.append(self._snap(r.item_id, r.location_id, on_hand, r.rate))
+            if self.rng.random() < 0.35:  # regular replenishment on the road
+                ship_no += 1
+                transit_rows.append(
+                    self._shipment(ship_no, r.item_id, r.parent_dc_id, r.location_id,
+                                   max(1, int(r.rate * self.rng.uniform(3, 7))), eta_days=int(self.rng.integers(0, 4)))
+                )
+
+        dc_rate = rates.groupby(["item_id", "parent_dc_id"]).rate.sum()
+        for (item_id, dc_id), rate in dc_rate.items():
+            ss_units = ss_idx[(item_id, dc_id)]
+            on_hand = int(round(ss_units + rate * self.rng.uniform(8, 25)))
+            snap_rows.append(self._snap(item_id, dc_id, on_hand, rate))
+            if self.rng.random() < 0.5:
+                ship_no += 1
+                transit_rows.append(
+                    self._shipment(ship_no, item_id, "VENDOR", dc_id,
+                                   max(1, int(rate * self.rng.uniform(7, 14))), eta_days=int(self.rng.integers(1, 15)))
+                )
+        return pd.DataFrame(snap_rows), pd.DataFrame(transit_rows)
+
+    def _snap(self, item_id: str, loc: str, on_hand: int, rate: float) -> dict:
+        return {
+            "snapshot_date": pd.Timestamp(self.as_of),
+            "item_id": item_id,
+            "location_id": loc,
+            "on_hand": on_hand,
+            "allocated": int(max(0, on_hand * self.rng.uniform(0, 0.1))),
+            "on_order": int(rate * self.rng.uniform(0, 5)) if self.rng.random() < 0.3 else 0,
+        }
+
+    def _shipment(self, n: int, item_id: str, origin: str, dest: str, qty: int, eta_days: int) -> dict:
+        eta = self.as_of + timedelta(days=eta_days)
+        return {
+            "shipment_id": f"SHP-{n:06d}",
+            "item_id": item_id,
+            "origin_id": origin,
+            "destination_id": dest,
+            "qty": int(qty),
+            "ship_date": pd.Timestamp(eta - timedelta(days=int(self.rng.integers(2, 6)))),
+            "expected_arrival_date": pd.Timestamp(eta),
+            "status": "in_transit",
+        }
+
+    # ------------------------------------------------------------------ anomalies
+    def _plant_anomalies(self, t: dict[str, pd.DataFrame], rates: pd.DataFrame) -> None:
+        cfg_rates = self.cfg.anomaly_rates
+        snap, transit, ss = t["inventory_snapshot"], t["in_transit"], t["safety_stock"]
+        sales, fcst = t["sales_history"], t["forecast"]
+        as_of_ts = pd.Timestamp(self.as_of)
+
+        busy = rates[rates.rate >= 1.5].sample(frac=1.0, random_state=self.cfg.seed)
+        pool = list(zip(busy.item_id, busy.location_id))
+        used: set[tuple[str, str]] = set()
+        n_pairs = len(rates)
+
+        def take(kind: str) -> list[tuple[str, str]]:
+            k = max(1, int(round(cfg_rates.get(kind, 0) * n_pairs))) if cfg_rates.get(kind, 0) > 0 else 0
+            picked = []
+            while pool and len(picked) < k:
+                pair = pool.pop()
+                if pair not in used:
+                    used.add(pair)
+                    picked.append(pair)
+            return picked
+
+        def snap_mask(item, loc):
+            return (snap.item_id == item) & (snap.location_id == loc)
+
+        def drop_transit(item, loc):
+            t["in_transit"] = transit_ref[0] = transit_ref[0][
+                ~((transit_ref[0].item_id == item) & (transit_ref[0].destination_id == loc))
+            ]
+
+        transit_ref = [transit]
+        next_ship = [len(transit) + 1000]
+
+        def add_transit(item, origin, loc, qty, eta_offset):
+            next_ship[0] += 1
+            row = self._shipment(next_ship[0], item, origin, loc, qty, eta_offset)
+            transit_ref[0] = pd.concat([transit_ref[0], pd.DataFrame([row])], ignore_index=True)
+            t["in_transit"] = transit_ref[0]
+
+        parent = dict(zip(rates.location_id, rates.parent_dc_id))
+        rate_of = {(r.item_id, r.location_id): r.rate for r in rates.itertuples()}
+
+        for item, loc in take("negative_on_hand"):
+            snap.loc[snap_mask(item, loc), "on_hand"] = -int(self.rng.integers(2, 15))
+            self._record("negative_on_hand", item, loc, "on_hand set negative (receiving / shrink posting error)")
+
+        for item, loc in take("stockout_with_inbound"):
+            snap.loc[snap_mask(item, loc), "on_hand"] = 0
+            drop_transit(item, loc)
+            add_transit(item, parent[loc], loc, int(rate_of[(item, loc)] * 6) + 1, eta_offset=2)
+            self._record("stockout_with_inbound", item, loc, "on_hand 0 while a shipment is 2 days out")
+
+        for item, loc in take("stockout"):
+            snap.loc[snap_mask(item, loc), "on_hand"] = 0
+            snap.loc[snap_mask(item, loc), "on_order"] = 0
+            drop_transit(item, loc)
+            self._record("stockout", item, loc, "on_hand 0 and nothing inbound")
+
+        for item, loc in take("overdue_in_transit"):
+            drop_transit(item, loc)
+            add_transit(item, parent[loc], loc, int(rate_of[(item, loc)] * 5) + 1,
+                        eta_offset=-int(self.rng.integers(4, 11)))
+            self._record("overdue_in_transit", item, loc, "shipment ETA 4-10 days in the past, still in transit")
+
+        for item, loc in take("overstock"):
+            snap.loc[snap_mask(item, loc), "on_hand"] = int(rate_of[(item, loc)] * self.rng.uniform(160, 300)) + 25
+            self._record("overstock", item, loc, "on_hand set to 160-300 days of supply")
+
+        for item, loc in take("phantom_inventory"):
+            snap.loc[snap_mask(item, loc), "on_hand"] = int(max(12, rate_of[(item, loc)] * 6))
+            recent = (sales.item_id == item) & (sales.location_id == loc) & (sales.date >= as_of_ts - pd.Timedelta(days=12))
+            sales.loc[recent, "units"] = 0
+            self._record("phantom_inventory", item, loc, "no sales for 12 days although system shows stock")
+
+        for item, loc in take("safety_stock_misconfigured"):
+            m = (ss.item_id == item) & (ss.location_id == loc)
+            factor = 0.25 if self.rng.random() < 0.5 else 2.8
+            ss.loc[m, "safety_stock_units"] = max(1, round(float(ss.loc[m, "safety_stock_units"].iloc[0]) * factor))
+            kind = "safety_stock_too_low" if factor < 1 else "safety_stock_too_high"
+            self._record(kind, item, loc, f"configured safety stock multiplied by {factor}")
+
+        for item, loc in take("forecast_bias"):
+            m = (fcst.item_id == item) & (fcst.location_id == loc) & (fcst.date >= as_of_ts - pd.Timedelta(days=40))
+            factor = 1.8 if self.rng.random() < 0.5 else 0.45
+            fcst.loc[m, "forecast_units"] = (fcst.loc[m, "forecast_units"] * factor).round(2)
+            self._record("forecast_bias", item, loc, f"forecast multiplied by {factor} for the last 40 days")
+
+        for item, loc in take("demand_spike"):
+            m = (sales.item_id == item) & (sales.location_id == loc) & (sales.date >= as_of_ts - pd.Timedelta(days=7))
+            sales.loc[m, "units"] = (sales.loc[m, "units"] * self.rng.uniform(3, 4.5)).round().astype(int) + 3
+            self._record("demand_spike", item, loc, "last 7 days sales multiplied 3-4.5x")
+
+        # DC heavy while its stores starve (item x DC level)
+        k = int(round(cfg_rates.get("dc_store_imbalance", 0) * len(t["safety_stock"][t["safety_stock"].location_id.str.startswith("DC")])))
+        dc_pairs = rates.groupby(["item_id", "parent_dc_id"]).rate.sum().reset_index()
+        dc_pairs = dc_pairs[dc_pairs.rate >= 3].sample(frac=1.0, random_state=self.cfg.seed + 1).head(k)
+        for r in dc_pairs.itertuples():
+            item, dc = r.item_id, r.parent_dc_id
+            snap.loc[snap_mask(item, dc), "on_hand"] = int(r.rate * 70)
+            child = rates[(rates.item_id == item) & (rates.parent_dc_id == dc)].location_id.tolist()
+            starved = child[: max(1, int(len(child) * 0.7))]
+            for s in starved:
+                if (item, s) in used:
+                    continue
+                used.add((item, s))
+                snap.loc[snap_mask(item, s), "on_hand"] = int(self.rng.integers(0, 2))
+                drop_transit(item, s)
+            self._record("dc_store_imbalance", item, dc, f"DC holds ~70 days of supply; {len(starved)} stores starved")
+
+    def _record(self, rule: str, item: str, loc: str, note: str) -> None:
+        self.planted.append({"rule": rule, "item_id": item, "location_id": loc, "note": note})
+
+
+class SyntheticDataSource(DataSource):
+    """Reads the CSVs produced by :class:`SyntheticDataGenerator` (generating them on first use)."""
+
+    name = "synthetic"
+
+    def __init__(self, cfg: SyntheticConfig):
+        self.cfg = cfg
+        self.path = Path(cfg.path)
+        self._tables: dict[str, pd.DataFrame] = {}
+        if cfg.regenerate or not (self.path / "items.csv").exists():
+            SyntheticDataGenerator(cfg).write(self.path)
+        self._load()
+
+    def _load(self) -> None:
+        for table in TableName:
+            df = pd.read_csv(self.path / f"{table.value}.csv")
+            self._tables[table.value] = self.normalise(table, df)
+        key = self.path / f"{ANSWER_KEY}.csv"
+        self._tables[ANSWER_KEY] = pd.read_csv(key) if key.exists() and key.stat().st_size > 1 else pd.DataFrame()
+
+    def planted_anomalies(self) -> pd.DataFrame:
+        return self._tables[ANSWER_KEY].copy()
+
+    def as_of_date(self) -> date:
+        return self._tables["inventory_snapshot"].snapshot_date.max().date()
+
+    def fetch(self, table, filters: Filters | None = None, date_from=None, date_to=None) -> pd.DataFrame:
+        table = TableName(table)
+        df = self._tables[table.value]
+        mask = pd.Series(True, index=df.index)
+        for col, values in (filters or {}).items():
+            values = list(values) if values is not None else None
+            if values:
+                mask &= df[col].isin(values)
+        date_col = DATE_COLUMNS.get(table)
+        if date_col and date_from is not None:
+            mask &= df[date_col] >= pd.Timestamp(date_from)
+        if date_col and date_to is not None:
+            mask &= df[date_col] <= pd.Timestamp(date_to)
+        return df[mask].copy()

@@ -1,0 +1,187 @@
+# SCM Super Agent
+
+A plug-and-play, multi-agent system for supply chain monitoring.
+
+* **Specialist agents** (Inventory, Safety Stock, Forecast) each pull records at **item**, **item × store** or **item × DC** level, detect anomalies with configurable rules, and use an LLM to explain the likely root cause and recommend an action.
+* Agents read data **only through an MCP server** (tools such as `get_inventory_position`), so the data backend can change from synthetic CSVs to **BigQuery** without touching agent code.
+* Agents talk to each other, and the **super agent** talks to them, over **A2A** (agent-to-agent protocol). Each agent can run in-process or as its own A2A service.
+* Everything (LLM provider and model, thresholds, rules, data source, transports, which agents exist) is set in **YAML / environment variables**.
+
+```
+                         ┌──────────────────────────┐
+     question ─────────▶ │ Super agent (LangGraph)  │  plan ─▶ dispatch ─▶ synthesize
+                         └───────────┬──────────────┘
+                     A2A (or local)  │  parallel calls
+          ┌──────────────────────────┼───────────────────────────┐
+          ▼                          ▼                           ▼
+ ┌─────────────────┐       ┌───────────────────┐       ┌─────────────────┐
+ │ Inventory agent │◀─A2A─▶│ Safety stock agent│◀─A2A─▶│ Forecast agent  │   each one:
+ └────────┬────────┘       └─────────┬─────────┘       └────────┬────────┘   fetch ─▶ detect ─▶ consult peers ─▶ reason ─▶ report
+          │                MCP tools │                          │              (MCP)    (rules)      (A2A)          (LLM)
+          └──────────────────────────┼──────────────────────────┘
+                                     ▼
+                          ┌─────────────────────┐
+                          │ MCP data server     │  get_inventory_position, get_in_transit_shipments,
+                          │ SupplyChainViews    │  get_safety_stock_position, get_forecast_accuracy ...
+                          └──────────┬──────────┘
+                                     ▼
+                         DataSource: synthetic CSV │ BigQuery │ your own
+```
+
+## Why LangGraph (and not plain LangChain)
+
+LangGraph is built on LangChain, so this is not either/or. We use **LangGraph for control flow** and **LangChain for model access**.
+
+| Need in this project | LangChain alone | LangGraph |
+|---|---|---|
+| Fixed, auditable agent pipeline (fetch → detect → consult peers → reason → report) | Chains/LCEL are linear; branching and loops get awkward | Explicit state graph with typed state and conditional edges (e.g. skip the LLM when nothing is anomalous) |
+| Multi-agent orchestration (route, fan out in parallel, merge) | Legacy `AgentExecutor` is a single ReAct loop | Graph nodes for plan / dispatch / synthesize; sub-graphs per agent |
+| Deterministic numbers, LLM only for reasoning | ReAct agents let the model decide which tools to call, which is harder to test and audit | Data fetching and rule evaluation are plain nodes; the LLM is one node with structured output |
+| Production features | Limited | Checkpointing, human-in-the-loop interrupts, streaming of node updates, retries |
+| Provider independence | `init_chat_model` | Same (we use LangChain's `init_chat_model` inside LangGraph nodes) |
+
+In short: LangChain gives us provider-agnostic models and structured output; LangGraph gives us the stateful, branching, multi-agent control flow and the hooks (checkpointing, interrupts) a supply chain workflow needs as it grows.
+
+## Quick start
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev,bigquery]"
+
+scm-agents generate-data                      # synthetic data + answer key in data/synthetic/
+scm-agents list-agents                        # agents, rules and parameters from config
+
+# rule-based run (no API key needed)
+scm-agents run-agent inventory --level item_store --no-llm
+scm-agents run-agent inventory --level item_dc --no-llm
+scm-agents ask "Why are stores served by DC-01 out of stock?" --no-llm
+
+# with LLM reasoning (the LLM by default)
+export LLM_API_KEY=...                  # or run `your provider's login`
+scm-agents run-agent inventory --level item_dc --output reports/inventory_dc.json
+scm-agents ask "Which items are over-forecast and overstocked at DC-02?"
+
+pytest                                        # 36 tests, no network or API key needed
+```
+
+### Run every agent as its own A2A service
+
+```bash
+scm-agents serve-mcp                                             # MCP data server on :8100 (HTTP)
+scm-agents serve-all  --config config/a2a.yaml                   # agents on :9101-9103, super agent on :9100
+scm-agents ask "Stockouts at DC-02 stores?" --config config/a2a.yaml   # client calls agents over A2A
+curl http://127.0.0.1:9101/.well-known/agent-card.json           # A2A agent card
+```
+
+Or run one agent per process/container: `scm-agents serve-agent inventory --config config/a2a.yaml`.
+
+## Levels
+
+| Level | Grain | Notes |
+|---|---|---|
+| `item` | item across the network | stores + DCs summed; network demand = sum of store sales |
+| `item_store` | item × store | a DC id in `--locations` means "the stores served by that DC" |
+| `item_dc` | item × DC | DC demand = sum of its stores; includes share of its stores below safety stock |
+
+## What each agent detects
+
+| Agent | Rules (all configurable in `config/default.yaml`) |
+|---|---|
+| Inventory | negative on-hand, stockout with stock in transit, stockout with nothing inbound, overdue in-transit, overstock (days of supply), phantom inventory (stock but no sales), DC heavy while its stores are below safety stock, plus a zero-code threshold rule |
+| Safety stock | inventory position below safety stock, safety stock too low / too high vs. `z·√(LT·σd² + d²·σLT²)` |
+| Forecast | forecast bias, high WAPE, demand spike vs. baseline |
+
+When the Inventory agent finds, for example, a stockout, it **consults the Safety Stock and Forecast agents** (over A2A when they are remote) for the same item-locations and gives their findings to the LLM, so the explanation can separate planning causes (low safety stock, under-forecast) from execution causes (late shipment, receiving error).
+
+## Configuration
+
+`config/default.yaml` holds every parameter. Override in three ways:
+
+```bash
+scm-agents run-agent inventory --config my_overrides.yaml          # extra YAML files, merged in order
+scm-agents run-agent inventory --set llm.model=gpt-oss:120b  # one-off override
+export SCM__LLM__PROVIDER=openai SCM__LLM__MODEL=gpt-...          # env vars, `__` = nesting
+```
+
+Key sections: `llm` (provider, model, effort, batching), `data_source` (synthetic or BigQuery tables/column mapping), `metrics` (lookback windows), `mcp` (inprocess / stdio / http), `agents` (class, mode local/a2a, params, rules), `orchestrator` (routing llm/keyword/all).
+
+### LLM
+
+Models are created with LangChain's `init_chat_model`, so any supported provider works (`openai`, `openai`, `azure_openai`, `google_vertexai`, `bedrock_converse`, ...). The default is the LLM provider `gpt-oss:20b` with structured output (`json_schema`) and the provider's server-side refusal fallback enabled through `llm.extra`; set `llm.extra: {}` when you switch providers. If the LLM is disabled or a call fails, agents fall back to the rule's own explanation and report the error in `errors`.
+
+### Switching to BigQuery
+
+```yaml
+data_source:
+  type: bigquery
+  bigquery:
+    project: my-gcp-project
+    dataset: supply_chain
+    tables: {inventory_snapshot: fct_inventory_snapshot, sales_history: fct_sales_daily, ...}
+    columns:                       # optional: physical -> logical column names
+      inventory_snapshot: {qty_on_hand: on_hand, store_nbr: location_id}
+```
+
+Authenticate with `gcloud auth application-default login`. Queries are parameterised (`IN UNNEST(@ids)`), never string-built. The logical schema every source must return is in `src/scm_agents/data/base.py` (`SCHEMA`).
+
+## Extending (plug-and-play)
+
+**New rule, no code** – add to an agent's `rules` in YAML:
+
+```yaml
+- name: very_late_shipments
+  type: threshold
+  severity: high
+  params: {column: max_days_overdue, op: ">=", value: 10}
+```
+
+**New rule, with code** – subclass `AnomalyRule`, decorate with `@register_rule("my_rule")` (or reference it with `class_path`).
+
+**New agent** – subclass `BaseAgent`, implement `fetch()`, and add it to config:
+
+```python
+class ReplenishmentAgent(BaseAgent):
+    agent_type = "replenishment"
+    description = "Checks open orders against projected need."
+    skills = [SkillSpec(id="repl", name="Replenishment check", description="...")]
+
+    async def fetch(self, request, level):
+        return await self.call_tool_df("get_inventory_position", level=level.value,
+                                       item_ids=request.item_ids, location_ids=request.location_ids)
+```
+
+```yaml
+agents:
+  replenishment:
+    class_path: my_pkg.agents:ReplenishmentAgent
+    rules: [...]
+```
+
+It automatically gets MCP tools, LLM reasoning, peer consultation, an A2A server/agent card and a place in the super agent's routing. `tests/test_plugins.py` shows a full example.
+
+**New data backend** – subclass `DataSource`, implement `fetch()` and `as_of_date()`, set `data_source.type: my_pkg.sources:SnowflakeSource`.
+
+## Project layout
+
+```
+config/default.yaml          all parameters
+config/a2a.yaml              overlay: agents as remote A2A services, MCP over HTTP
+src/scm_agents/
+  config.py                  typed config (pydantic), YAML + env layering
+  core/models.py             Level, AgentRequest, AgentResponse, Anomaly, SkillSpec
+  core/base_agent.py         BaseAgent (LangGraph template) and AgentProtocol
+  core/rules.py              AnomalyRule, ThresholdRule, rule registry
+  core/llm.py                chat model factory, LLMReasoner (structured output, batching, fallback)
+  core/runtime.py            composition root: wires gateway, LLM, agents, peers, super agent
+  data/                      DataSource, synthetic generator, BigQuery source, SupplyChainViews
+  mcp_server/                FastMCP server (tools) and MCPToolGateway (inprocess/stdio/http)
+  a2a_layer/                 A2A server wrapper + RemoteA2AAgent client
+  agents/                    inventory, safety_stock, forecast (+ their rules)
+  orchestrator/              SuperAgent (plan, dispatch, synthesize)
+  cli.py                     scm-agents command
+tests/                       36 tests: data, rules, recall vs planted anomalies, MCP, A2A, orchestrator, plug-ins
+```
+
+## Synthetic data
+
+`scm-agents generate-data` builds items, stores, DCs, 120 days of sales, forecasts, safety stock policy, inventory snapshot and in-transit shipments, then **plants known anomalies** and writes the answer key to `planted_anomalies.csv`. The tests check that agents find them (for example ≥ 80% recall for stockouts, negative on-hand and overdue shipments). Sizes, seed, date and anomaly rates are under `data_source.synthetic`.
