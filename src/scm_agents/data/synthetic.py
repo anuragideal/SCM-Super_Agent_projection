@@ -295,6 +295,12 @@ class SyntheticDataGenerator:
             sales.loc[recent, "units"] = 0
             self._record("phantom_inventory", item, loc, "no sales for 12 days although system shows stock")
 
+        for item, loc in take("projected_stockout"):
+            snap.loc[snap_mask(item, loc), "on_hand"] = int(max(2, rate_of[(item, loc)] * 1.5))
+            snap.loc[snap_mask(item, loc), "allocated"] = 0
+            drop_transit(item, loc)
+            self._record("projected_stockout", item, loc, "on hand covers ~1.5 days of demand, nothing inbound")
+
         for item, loc in take("safety_stock_misconfigured"):
             m = (ss.item_id == item) & (ss.location_id == loc)
             factor = 0.25 if self.rng.random() < 0.5 else 2.8

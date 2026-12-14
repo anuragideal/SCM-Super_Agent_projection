@@ -20,6 +20,7 @@ async def test_inventory_store_level_recall(config, source, planted):
     resp = await _run(config, source, "inventory", AgentRequest(level=Level.ITEM_STORE))
     assert resp.records_analyzed == 720
     for rule in ["negative_on_hand", "stockout_with_inbound", "stockout", "overdue_in_transit", "overstock",
+                 "projected_stockout",
                  "phantom_inventory"]:
         assert _recall(resp, planted, rule) >= 0.8, rule
     assert all(a.reasoned_by == "rule" and a.root_cause for a in resp.anomalies)

@@ -120,7 +120,8 @@ class SupplyChainViews:
 
         base = snap[["item_id", "location_id", "on_hand", "allocated", "on_order"]]
         base = base.merge(tr, on=["item_id", "location_id"], how="left")
-        base = base.merge(ss[["item_id", "location_id", "safety_stock_units"]], on=["item_id", "location_id"], how="left")
+        base = base.merge(ss[["item_id", "location_id", "safety_stock_units", "lead_time_days"]],
+                          on=["item_id", "location_id"], how="left")
         for c in ("in_transit_qty", "overdue_in_transit_qty", "max_days_overdue", "open_shipments"):
             base[c] = base[c].fillna(0)
         base["location_type"] = base.location_id.map(loc_type)
@@ -153,6 +154,7 @@ class SupplyChainViews:
             sums = base.groupby("item_id")[["on_hand", "allocated", "on_order", "in_transit_qty",
                                             "overdue_in_transit_qty", "open_shipments", "safety_stock_units"]].sum()
             sums["max_days_overdue"] = base.groupby("item_id").max_days_overdue.max()
+            sums["lead_time_days"] = base[base.location_type == "dc"].groupby("item_id").lead_time_days.max()
             out = sums.join(net_demand).reset_index()
             out["location_id"] = None
             out["location_type"] = "network"
@@ -287,3 +289,107 @@ class SupplyChainViews:
             out = out[out.location_id.isin(stores)]
         out["level"] = level.value
         return out.round(3).reset_index(drop=True)
+
+    # ------------------------------------------------------------------ projection
+    def projected_stockouts(
+        self, level: Level, item_ids: Iterable[str] | None = None, location_ids: Iterable[str] | None = None,
+        horizon_days: int | None = None,
+    ) -> pd.DataFrame:
+        """Day-by-day projection of available stock over the next ``horizon_days``.
+
+        For every row at the requested grain::
+
+            start stock      = on_hand - allocated (never below 0)
+            each day d       : stock = stock + shipments arriving on day d - forecast demand on day d
+            shipments        = open in-transit shipments, on their ETA; a shipment already past its ETA is
+                               assumed to land ``overdue_assumed_arrival_days`` from today
+            stockout day     = first day the stock cannot cover that day's demand
+            units short      = forecast demand that cannot be served inside the horizon
+            below-SS day     = first day stock drops below safety stock
+
+        Only committed supply (stock on hand + shipments already moving) is counted; orders not yet
+        placed are not. That is exactly the question "will we run out unless someone acts?".
+        """
+        level = Level(level)
+        horizon = int(horizon_days or self.m.projection_horizon_days)
+        item_ids, location_ids = _lst(item_ids), _lst(location_ids)
+        inv = self.inventory_position(level, item_ids, location_ids)
+        if inv.empty:
+            return inv
+        targets, stores = self._scope(level, location_ids)
+        as_of = pd.Timestamp(self.as_of)
+        key_cols = ["item_id", "location_id"]
+        inv["location_id"] = inv.location_id.fillna("ALL") if level == Level.ITEM else inv.location_id
+
+        # --- daily forecast demand per grain (DC / network demand = sum of their stores)
+        fc = self.source.fetch(TableName.FORECAST, {"item_id": item_ids, "location_id": stores},
+                               date_from=self.as_of + timedelta(days=1),
+                               date_to=self.as_of + timedelta(days=horizon))
+        if level == Level.ITEM_DC:
+            fc["location_id"] = fc.location_id.map(self._store_to_dc())
+        elif level == Level.ITEM:
+            fc["location_id"] = "ALL"
+        fc["day"] = (fc.date - as_of).dt.days
+        demand = fc.pivot_table(index=key_cols, columns="day", values="forecast_units", aggfunc="sum")
+        demand = demand.reindex(columns=range(1, horizon + 1))
+
+        # --- receipts per day from open shipments
+        tr = self.source.fetch(TableName.IN_TRANSIT, {"item_id": item_ids})
+        tr = tr[tr.status == "in_transit"].copy()
+        loc_type = self.locations().set_index("location_id").location_type
+        if level == Level.ITEM_STORE:
+            tr = tr[tr.destination_id.isin(targets)]
+            tr["location_id"] = tr.destination_id
+        elif level == Level.ITEM_DC:
+            tr = tr[tr.destination_id.isin(targets)]
+            tr["location_id"] = tr.destination_id
+        else:  # network: anything moving towards any of our locations
+            tr = tr[tr.destination_id.map(loc_type).notna()]
+            tr["location_id"] = "ALL"
+        eta_day = (tr.expected_arrival_date - as_of).dt.days
+        tr["day"] = eta_day.where(eta_day >= 1, self.m.overdue_assumed_arrival_days).clip(upper=horizon + 1)
+        receipts = tr.pivot_table(index=key_cols, columns="day", values="qty", aggfunc="sum")
+        receipts = receipts.reindex(columns=range(1, horizon + 1))
+
+        idx = pd.MultiIndex.from_frame(inv[key_cols])
+        fallback = inv.set_index(key_cols).avg_daily_demand.fillna(0)
+        dem = demand.reindex(idx).astype(float)
+        dem = dem.apply(lambda col: col.fillna(fallback)).to_numpy()  # no forecast -> recent run rate
+        rec = receipts.reindex(idx).fillna(0).to_numpy(dtype=float)
+        stock = (inv.on_hand - inv.allocated).clip(lower=0).to_numpy(dtype=float)
+        ss = inv.safety_stock_units.fillna(0).to_numpy(dtype=float)
+
+        n = len(inv)
+        stockout_day = np.full(n, np.nan)
+        below_ss_day = np.full(n, np.nan)
+        short = np.zeros(n)
+        min_stock = stock.copy()
+        for d in range(horizon):
+            stock = stock + rec[:, d]
+            unmet = np.clip(dem[:, d] - stock, 0, None)
+            newly_out = (unmet > 0.5) & np.isnan(stockout_day)
+            stockout_day[newly_out] = d + 1
+            short += unmet
+            stock = np.clip(stock - dem[:, d], 0, None)
+            below_ss_day[(stock < ss) & np.isnan(below_ss_day)] = d + 1
+            min_stock = np.minimum(min_stock, stock)
+
+        first_receipt = np.where(rec > 0, np.arange(1, horizon + 1), np.inf).min(axis=1)
+        out = inv[key_cols + ["location_type", "on_hand", "allocated", "in_transit_qty", "overdue_in_transit_qty",
+                              "safety_stock_units", "lead_time_days", "avg_daily_demand", "days_of_supply"]].copy()
+        out["horizon_days"] = horizon
+        out["forecast_demand_horizon"] = dem.sum(axis=1).round(1)
+        out["receipts_horizon"] = rec.sum(axis=1)
+        out["projected_stockout_day"] = stockout_day
+        out["projected_stockout_date"] = [
+            (self.as_of + timedelta(days=int(d))).isoformat() if not np.isnan(d) else None for d in stockout_day
+        ]
+        out["projected_units_short"] = short.round(1)
+        out["projected_below_ss_day"] = below_ss_day
+        out["projected_min_stock"] = min_stock.round(1)
+        out["next_receipt_day"] = np.where(np.isinf(first_receipt), np.nan, first_receipt)
+        out["can_recover_with_new_order"] = out.projected_stockout_day > out.lead_time_days
+        if level == Level.ITEM:
+            out["location_id"] = None
+        out["level"] = level.value
+        return out.reset_index(drop=True)

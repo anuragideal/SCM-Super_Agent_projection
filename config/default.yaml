@@ -54,6 +54,7 @@ data_source:
       safety_stock_misconfigured: 0.05
       forecast_bias: 0.05
       demand_spike: 0.02
+      projected_stockout: 0.02
   bigquery:
     project: ${GCP_PROJECT:-my-gcp-project}
     dataset: ${BQ_DATASET:-supply_chain}
@@ -75,6 +76,8 @@ metrics:
   forecast_accuracy_lookback_days: 28
   spike_window_days: 7
   overdue_grace_days: 2
+  projection_horizon_days: 14         # how far ahead projected stockouts look
+  overdue_assumed_arrival_days: 2     # a shipment already past its ETA is assumed to arrive in N days
 
 # --- MCP server that exposes data tools to agents ---------------------------------
 mcp:
@@ -96,6 +99,8 @@ agents:
     port: 9101
     params:
       default_level: item_store
+      project_stockouts: true
+      projection_horizon_days: 14
     rules:
       - name: negative_on_hand
         severity: critical
@@ -113,6 +118,9 @@ agents:
       - name: phantom_inventory
         severity: high
         params: {min_on_hand: 5, min_historical_daily_demand: 1.0, min_days_without_sale: 7}
+      - name: projected_stockout
+        severity: high          # escalates to critical when the stockout comes before a new order could arrive
+        params: {review_buffer_days: 2, min_units_short: 1}
       - name: dc_store_imbalance
         severity: high
         params: {min_dc_days_of_supply: 45, min_share_stores_below_ss: 0.5}

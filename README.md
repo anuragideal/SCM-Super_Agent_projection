@@ -61,7 +61,9 @@ export LLM_API_KEY=...                  # or run `your provider's login`
 scm-agents run-agent inventory --level item_dc --output reports/inventory_dc.json
 scm-agents ask "Which items are over-forecast and overstocked at DC-02?"
 
-pytest                                        # 36 tests, no network or API key needed
+scm-agents leadership-report                  # leadership dashboard -> reports/leadership.html
+
+pytest                                        # 39 tests, no network or API key needed
 ```
 
 ### Run every agent as its own A2A service
@@ -87,9 +89,11 @@ Or run one agent per process/container: `scm-agents serve-agent inventory --conf
 
 | Agent | Rules (all configurable in `config/default.yaml`) |
 |---|---|
-| Inventory | negative on-hand, stockout with stock in transit, stockout with nothing inbound, overdue in-transit, overstock (days of supply), phantom inventory (stock but no sales), DC heavy while its stores are below safety stock, plus a zero-code threshold rule |
+| Inventory | negative on-hand, stockout with stock in transit, stockout with nothing inbound, **projected stockout** (day-by-day: stock + arriving shipments - forecast), overdue in-transit, overstock (days of supply), phantom inventory (stock but no sales), DC heavy while its stores are below safety stock, plus a zero-code threshold rule |
 | Safety stock | inventory position below safety stock, safety stock too low / too high vs. `z·√(LT·σd² + d²·σLT²)` |
 | Forecast | forecast bias, high WAPE, demand spike vs. baseline |
+
+**Every rule and number is explained in plain English in [docs/how-it-works.md](docs/how-it-works.md)**, including a worked projected-stockout example and the definitions behind the leadership dashboard.
 
 When the Inventory agent finds, for example, a stockout, it **consults the Safety Stock and Forecast agents** (over A2A when they are remote) for the same item-locations and gives their findings to the LLM, so the explanation can separate planning causes (low safety stock, under-forecast) from execution causes (late shipment, receiving error).
 
@@ -178,8 +182,9 @@ src/scm_agents/
   a2a_layer/                 A2A server wrapper + RemoteA2AAgent client
   agents/                    inventory, safety_stock, forecast (+ their rules)
   orchestrator/              SuperAgent (plan, dispatch, synthesize)
+  reporting/                 leadership snapshot (KPIs, DC scorecard, outlook, top actions) + HTML dashboard
   cli.py                     scm-agents command
-tests/                       36 tests: data, rules, recall vs planted anomalies, MCP, A2A, orchestrator, plug-ins
+tests/                       39 tests: data, rules, recall vs planted anomalies, MCP, A2A, orchestrator, plug-ins
 ```
 
 ## Synthetic data

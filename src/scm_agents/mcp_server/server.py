@@ -40,6 +40,18 @@ def build_mcp_server(config: AppConfig, source: DataSource | None = None) -> Fas
         return _envelope(views, df, level=level)
 
     @mcp.tool()
+    def get_projected_stockouts(
+        level: str = "item_store",
+        item_ids: list[str] | None = None,
+        location_ids: list[str] | None = None,
+        horizon_days: int | None = None,
+    ) -> dict[str, Any]:
+        """Day-by-day projection of stock (on hand + arriving shipments - forecast demand) over the horizon:
+        projected stockout day/date, units short, first day below safety stock, next receipt day."""
+        df = views.projected_stockouts(Level(level), item_ids, location_ids, horizon_days)
+        return _envelope(views, df, level=level, horizon_days=horizon_days or config.metrics.projection_horizon_days)
+
+    @mcp.tool()
     def get_in_transit_shipments(
         item_ids: list[str] | None = None, location_ids: list[str] | None = None, overdue_only: bool = False
     ) -> dict[str, Any]:
@@ -72,6 +84,13 @@ def build_mcp_server(config: AppConfig, source: DataSource | None = None) -> Fas
         if location_type:
             df = df[df.location_type == location_type]
         return _envelope(views, df)
+
+    @mcp.tool()
+    def get_items(item_ids: list[str] | None = None) -> dict[str, Any]:
+        """Item master data: name, category, unit cost, vendor lead time."""
+        from scm_agents.data.base import TableName
+
+        return _envelope(views, source.fetch(TableName.ITEMS, {"item_id": item_ids}))
 
     @mcp.tool()
     def get_data_health() -> dict[str, Any]:

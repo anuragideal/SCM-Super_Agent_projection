@@ -59,3 +59,31 @@ def test_safety_stock_and_forecast_views(source, config):
     assert (ss.recommended_safety_stock >= 0).all()
     fc = v.forecast_accuracy(Level.ITEM_DC)
     assert {"bias_pct", "wape", "spike_ratio"} <= set(fc.columns) and len(fc) == 120
+
+
+def test_projection_matches_hand_calculation(source, config):
+    v = SupplyChainViews(source, config.metrics)
+    p = v.projected_stockouts(Level.ITEM_STORE, ["SKU-0001"], ["ST-0101"], horizon_days=10)
+    row = p.iloc[0]
+    fc = source.fetch(TableName.FORECAST, {"item_id": ["SKU-0001"], "location_id": ["ST-0101"]})
+    fc = fc[(fc.date > pd.Timestamp(AS_OF)) & (fc.date <= pd.Timestamp(AS_OF) + pd.Timedelta(days=10))]
+    tr = v.in_transit_detail(["SKU-0001"], ["ST-0101"])
+    stock = max(row.on_hand - row.allocated, 0)
+    out_day = None
+    for d, dem in enumerate(fc.sort_values("date").forecast_units, start=1):
+        days = (tr.expected_arrival_date - pd.Timestamp(AS_OF)).dt.days
+        days = days.where(days >= 1, config.metrics.overdue_assumed_arrival_days)
+        stock += tr.qty[days == d].sum()
+        if dem - stock > 0.5 and out_day is None:
+            out_day = d
+        stock = max(stock - dem, 0)
+    expected = float(out_day) if out_day else None
+    got = None if pd.isna(row.projected_stockout_day) else float(row.projected_stockout_day)
+    assert got == expected
+
+
+def test_projection_all_levels(source, config):
+    v = SupplyChainViews(source, config.metrics)
+    for level, n in [(Level.ITEM, 40), (Level.ITEM_DC, 120), (Level.ITEM_STORE, 720)]:
+        p = v.projected_stockouts(level)
+        assert len(p) == n and (p.projected_units_short >= 0).all()

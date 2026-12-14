@@ -7,7 +7,7 @@ from typing import Any
 import pandas as pd
 
 from scm_agents.core.base_agent import BaseAgent
-from scm_agents.core.models import AgentRequest, Level, SkillSpec
+from scm_agents.core.models import AgentRequest, Level, Severity, SkillSpec
 from scm_agents.core.rules import AnomalyRule, register_rule
 
 _COMMON = ("location_type", "on_hand", "in_transit_qty", "overdue_in_transit_qty", "max_days_overdue",
@@ -144,12 +144,64 @@ class DcStoreImbalanceRule(AnomalyRule):
                 "Release an allocation to the stores below safety stock and review store min/max parameters.")
 
 
+@register_rule("projected_stockout")
+class ProjectedStockoutRule(AnomalyRule):
+    """In stock today, but stock on hand plus shipments already moving will not cover forecast demand.
+
+    Flags the item-location when the projected stockout day falls within the replenishment lead time plus a
+    review buffer, i.e. soon enough that someone has to act now. Escalates to critical when the stockout
+    comes before a normal order placed today could arrive.
+    """
+
+    description = "Will run out within lead time + buffer unless someone acts"
+    default_params = {"review_buffer_days": 2, "min_units_short": 1, "default_lead_time_days": 3}
+    metric_columns = ("location_type", "on_hand", "allocated", "in_transit_qty", "overdue_in_transit_qty",
+                      "safety_stock_units", "lead_time_days", "avg_daily_demand", "days_of_supply",
+                      "horizon_days", "forecast_demand_horizon", "receipts_horizon", "projected_stockout_day",
+                      "projected_stockout_date", "projected_units_short", "projected_below_ss_day", "next_receipt_day",
+                      "can_recover_with_new_order")
+
+    def required_columns(self):
+        return {"projected_stockout_day", "projected_units_short"}
+
+    def _lt(self, df):
+        return df.lead_time_days.fillna(self.params["default_lead_time_days"])
+
+    def condition(self, df):
+        p = self.params
+        in_stock = (df.on_hand - df.allocated) > 0
+        return (in_stock & df.projected_stockout_day.notna()
+                & (df.projected_stockout_day <= self._lt(df) + p["review_buffer_days"])
+                & (df.projected_units_short >= p["min_units_short"]))
+
+    def severity_for(self, row):
+        lt = row.lead_time_days if pd.notna(row.lead_time_days) else self.params["default_lead_time_days"]
+        return Severity.CRITICAL if row.projected_stockout_day <= lt else self.severity
+
+    def message(self, row):
+        nxt = (f"next shipment arrives day {int(row.next_receipt_day)}" if pd.notna(row.next_receipt_day)
+               else "no shipment on the way")
+        return (f"Projected to run out in {int(row.projected_stockout_day)} days ({row.projected_stockout_date}), "
+                f"about {row.projected_units_short:.0f} units short over the next {int(row.horizon_days)} days; {nxt}.")
+
+    def fallback_reason(self, row):
+        lt = row.lead_time_days if pd.notna(row.lead_time_days) else self.params["default_lead_time_days"]
+        if row.projected_stockout_day <= lt:
+            return ("Stock on hand plus shipments already moving will not last until a new order could arrive "
+                    f"(lead time {lt:.0f} days).",
+                    "Expedite the open shipment or transfer stock from the DC / a nearby store now."
+                    if pd.notna(row.next_receipt_day) else
+                    "Transfer stock from the DC or a nearby store now; nothing is on the way.")
+        return ("Committed supply runs out shortly after the lead time; no order covers the gap yet.",
+                "Place a replenishment order today so it lands before the projected stockout date.")
+
+
 # ----------------------------------------------------------------------------- agent
 class InventoryAgent(BaseAgent):
     agent_type = "inventory"
     description = ("Monitors on-hand and in-transit inventory at item, item-store and item-DC level and "
                    "explains anomalies such as negative stock, stockouts, overdue shipments, overstock, "
-                   "phantom inventory and DC-store imbalances.")
+                   "phantom inventory, DC-store imbalances and projected stockouts.")
     skills = [
         SkillSpec(id="inventory_anomalies", name="Inventory anomaly detection",
                   description="Detect and explain on-hand / in-transit anomalies at item, item_store or item_dc level.",
@@ -160,16 +212,20 @@ class InventoryAgent(BaseAgent):
         "on_hand = physical units; in_transit_qty = open shipments; overdue = past ETA beyond the grace days; "
         "days_of_supply = on_hand / avg daily demand (last 28 days); hist_avg_daily_demand = earlier baseline. "
         "For DC rows, demand is the sum of the stores the DC serves and share_stores_below_ss is the share of "
-        "those stores below safety stock. peer_agent_findings (if present) come from the safety stock and "
+        "those stores below safety stock. Projection columns: stock each day = stock + arriving shipments - "
+        "forecast demand, counting only committed supply; projected_stockout_day is the first day demand cannot "
+        "be met, can_recover_with_new_order says whether a normal order placed today lands in time. "
+        "peer_agent_findings (if present) come from the safety stock and "
         "forecast agents for the same item-locations; use them to separate planning causes from execution causes."
     )
     suppressed_by = {
         "stockout": ["negative_on_hand"],
-        "low_days_of_supply": ["negative_on_hand", "stockout", "stockout_with_inbound"],
+        "low_days_of_supply": ["negative_on_hand", "stockout", "stockout_with_inbound", "projected_stockout"],
     }
     peer_triggers = {
         "stockout": ["safety_stock", "forecast"],
         "stockout_with_inbound": ["safety_stock"],
+        "projected_stockout": ["safety_stock", "forecast"],
         "overstock": ["forecast"],
         "dc_store_imbalance": ["safety_stock"],
     }
@@ -178,6 +234,13 @@ class InventoryAgent(BaseAgent):
         df, meta = await self.call_tool_df(
             "get_inventory_position", level=level.value, item_ids=request.item_ids, location_ids=request.location_ids
         )
+        if self.params.get("project_stockouts", True) and not df.empty:
+            proj, _ = await self.call_tool_df(
+                "get_projected_stockouts", level=level.value, item_ids=request.item_ids,
+                location_ids=request.location_ids, horizon_days=self.params.get("projection_horizon_days"),
+            )
+            keep = [c for c in proj.columns if c not in df.columns or c in ("item_id", "location_id")]
+            df = df.merge(proj[keep], on=["item_id", "location_id"], how="left")
         return df, {"data_as_of": meta.get("as_of")}
 
     def peer_request_for(self, peer, anomalies, level):

@@ -1,0 +1,213 @@
+# How the SCM super agent works, in plain English
+
+This guide explains every piece of logic in the system without code. Each threshold quoted here is the default from `config/default.yaml`, and every one of them can be changed there.
+
+---
+
+## 1. The big picture
+
+Think of the system as a small team of specialists with a manager:
+
+* **The super agent (the manager)** reads your question, decides which specialists need to look at it, asks them at the same time, and writes one combined answer.
+* **The Inventory agent** looks at stock on hand and stock on the way.
+* **The Safety Stock agent** checks whether the safety buffers are set correctly.
+* **The Forecast agent** checks whether the forecast matches what customers actually bought.
+
+Every specialist follows the same five steps:
+
+1. **Fetch** - pull the numbers it needs from the data server (the MCP server). Agents never query the database directly, so switching from test data to BigQuery doesn't change any agent.
+2. **Detect** - apply simple, transparent rules ("on hand is below zero", "stock will run out in 2 days"). The rules, not the AI, decide what counts as a problem, so the numbers are repeatable and auditable.
+3. **Consult peers** - if it found certain problems, ask the other specialists about the same items and stores. For example, when the Inventory agent finds a stockout, it asks the Safety Stock agent "was the buffer too small here?" and the Forecast agent "did we under-forecast here?". These conversations happen over the A2A (agent-to-agent) protocol, so the specialists can run as separate services.
+4. **Reason** - send the problems, their numbers and the peers' findings to the AI model, which explains the most likely root cause, recommends an action and gives a confidence score. If the AI is switched off or unavailable, each rule supplies a standard explanation instead, so the agent still produces a usable answer.
+5. **Report** - return the list of problems, sorted most severe first, with a short summary.
+
+### Levels
+
+Every agent can look at the data at three levels:
+
+| Level | One row is... | Example question |
+|---|---|---|
+| Item | one product across the whole network | "Which products are at risk overall?" |
+| Item × store | one product in one store | "Is SKU-0012 OK at store ST-0103?" |
+| Item × DC | one product in one distribution center | "Is DC-02 holding too much of SKU-0007?" |
+
+Two conventions matter:
+
+* A DC's **demand** is the total sales of the stores it serves.
+* If you name a DC while asking about stores, the agent looks at **the stores served by that DC**.
+
+---
+
+## 2. The basic numbers
+
+These are calculated once and shared by all agents.
+
+| Number | How it is calculated |
+|---|---|
+| On hand | Units physically at the location in the latest inventory snapshot. |
+| Allocated | Units already reserved for orders, so they are not available to sell. |
+| In transit | Units in shipments that have left the origin but have not been received. |
+| Overdue in transit | In-transit units whose expected arrival date is more than **2 days** (the grace period) in the past. |
+| Average daily demand | Units sold in the last **28 days** divided by 28. For a DC, this is the sum over its stores. |
+| Earlier demand baseline | The average daily sales before those 28 days. Used to spot items that suddenly stopped selling. |
+| Days of supply | On hand divided by average daily demand. "We have 12 days of stock at today's selling rate." |
+| Days since last sale | Days since the last day with at least one unit sold (stores only). |
+| Safety stock | The buffer configured for this item and location. |
+
+---
+
+## 3. Inventory agent rules
+
+| Rule | Flags an item-location when... | Default severity | Typical cause |
+|---|---|---|---|
+| Negative on hand | On hand is below zero. Physically impossible, so it signals a data or process error. | Critical | Sales posted before the receipt, or an adjustment or shrink posting mistake. |
+| Stockout with stock on the way | On hand is zero or less **and** something is in transit. | High | The replenishment was triggered too late, or the shipment is late. |
+| Stockout | On hand is zero or less, **nothing** is in transit, and the item normally sells at least **0.5 units a day**. | Critical | No order was generated, the DC was short, or reorder settings are wrong. |
+| Overdue shipment | Units are in transit at least **3 days** past their expected arrival date. | Medium | Carrier delay, or the goods arrived but the receipt was never posted. |
+| Overstock | More than **120 days** of supply and at least **20 units** on hand. | Medium | Over-ordering, or a forecast that was too high. |
+| Phantom inventory | Store has at least **5 units** on hand, used to sell at least **1 unit a day**, but has had **no sales for 7+ days**. | High | The system shows stock that isn't on the shelf (shrink, damage, misplaced). |
+| DC heavy, stores starving | DC has at least **45 days** of supply while **half or more** of its stores are below safety stock. | High | Allocation or deployment is holding stock at the DC. |
+| Low days of supply | Fewer than **3 days** of supply on an item selling at least 0.5 units a day. This rule is pure configuration, with no code behind it. | Low | Early warning. |
+| **Projected stockout** | See the next section. | High, or Critical when urgent | |
+
+To avoid double counting, a stockout is not reported again when the same item-location is already flagged as negative on hand. Low days of supply is not reported when a stockout or projected stockout already covers it.
+
+---
+
+## 4. Projected stockout, step by step
+
+**The question it answers:** "This item is in stock today. If nobody does anything new, will it run out, and when?"
+
+**What counts as supply:** only what is already committed.
+
+* Stock available today = on hand minus allocated (never below zero).
+* Shipments already on the way, added on the day they are due to arrive.
+* A shipment that is already late is assumed to arrive **2 days** from today.
+* Orders that have not been placed yet are **not** counted. That is deliberate: the projection shows what happens unless someone acts.
+
+**What counts as demand:** the forecast for each of the next **14 days** (the horizon). If an item-location has no forecast, the recent average daily demand is used instead.
+
+**The day-by-day walk:** starting from today's available stock, for each day 1 to 14:
+
+1. Add any shipment arriving that day.
+2. Subtract that day's forecast demand.
+3. If the stock can't cover the day's demand, any demand left over is counted as **units short**. The first day this happens is the **projected stockout day**.
+4. Stock never goes below zero. A later shipment brings it back up, and the walk continues.
+5. The first day stock falls below safety stock is also recorded.
+
+**Worked example (from the test data).** SKU-0003 at store ST-0101 has 4 units available, nothing on the way, a forecast of 2.95, 2.15 and 3.12 units for the next three days, and a 4-day replenishment lead time.
+
+* Day 1: 4 minus 2.95 leaves 1.05.
+* Day 2: 2.15 is needed but only 1.05 is left, so 1.1 units are short. The projected stockout is on **day 2**.
+* Days 3 to 14: everything is short, so units short reach about 39 over the 14 days (43 units of forecast demand minus the 4 on hand).
+* The stockout (day 2) comes before an order placed today could arrive (day 4), so the alert is **critical** and the action is to transfer stock now.
+
+**When it becomes an alert:** an item-location is flagged when all of these are true:
+
+* it is in stock today,
+* the projected stockout day falls within **lead time + 2 days** (the review buffer), and
+* at least **1 unit** would be short.
+
+Anything later than that can still be fixed by the normal ordering process, so it isn't flagged yet.
+
+**How urgent:**
+
+* **Critical** - the stockout comes **before** a normal order placed today could arrive (stockout day ≤ lead time). Ordering alone won't help. The recommended action is to expedite the open shipment or transfer stock from the DC or a nearby store.
+* **High** - the stockout comes just after the lead time. An order placed today lands in time, so the recommended action is to place the order now.
+
+When a projected stockout is found, the Inventory agent also asks the Safety Stock and Forecast agents about those items and stores. That way the explanation can say whether the buffer was too small or demand was under-forecast.
+
+---
+
+## 5. Safety Stock agent rules
+
+**Recommended safety stock** uses the standard formula. It combines:
+
+* **z**, the service level factor (for example, 95% gives a z of about 1.65),
+* the variability of daily demand over the last **56 days**,
+* the average daily demand, and
+* the lead time and how much the lead time varies.
+
+In words: "enough extra stock to cover normal ups and downs in demand and delivery time, at the chosen service level."
+
+| Rule | Flags when... | Default severity |
+|---|---|---|
+| Below safety stock | On hand plus in transit is below the configured safety stock. | High |
+| Safety stock too low | Configured safety stock is more than **30% below** the recommended level. | Medium |
+| Safety stock too high | Configured safety stock is more than **50% above** recommended **and** at least **5 units** above it. | Low |
+
+Safety stock rules only run at store and DC level. A network-wide sum of safety stocks isn't a meaningful number.
+
+---
+
+## 6. Forecast agent rules
+
+All three rules use the last **28 days** of actual sales against the forecast for the same days.
+
+| Rule | Flags when... | Default severity |
+|---|---|---|
+| Forecast bias | Total forecast differs from total actual sales by more than **35%** in one direction, on items that sold at least **40 units**. Positive bias means over-forecast, negative means under-forecast. | Medium |
+| Forecast error | The day-level absolute error adds up to more than **100%** of actual sales (WAPE > 1.0), on items that sold at least 40 units. | Medium |
+| Demand spike | Average daily sales over the last **7 days** are at least **2 times** the average of the 28 days before, with at least **10 units** sold. | High |
+
+---
+
+## 7. What the AI does, and doesn't do
+
+**The AI does:**
+
+* Explain the most likely root cause of each flagged problem, using only the numbers it's given.
+* Recommend a concrete action.
+* State a confidence.
+* Write summaries.
+* For the super agent: decide which specialists to ask, then write the combined answer.
+
+**The AI doesn't:**
+
+* Decide what counts as a problem. The rules do that.
+* Calculate any number.
+
+**Batching and fallback:**
+
+* Problems are sent to the AI in batches of **25**, most severe first, up to **50** per run, to keep cost predictable.
+* If the AI call fails, the agent keeps the rule's standard explanation and notes the error.
+* Each explanation is tagged with who wrote it (`llm:<model>` or `rule`), so readers always know.
+
+The model, provider, batch sizes and effort level are all in the `llm` section of the config.
+
+---
+
+## 8. Leadership view
+
+`scm-agents leadership-report` runs:
+
+* the Inventory agent at store and DC level,
+* the Safety Stock agent at store level, and
+* the Forecast agent at store level.
+
+It then rolls the results up as follows.
+
+| Tile / table | Definition |
+|---|---|
+| Store in-stock rate | Share of item-store combinations with available stock (on hand minus allocated) above zero. |
+| Out of stock now | Item-store combinations with no available stock that normally sell. "Have stock on the way" counts those flagged *stockout with stock on the way*. |
+| Projected stockouts | Count of *projected stockout* alerts (section 4). "Need action today" counts the critical ones. |
+| Inventory cost at risk | Units short over the horizon on projected stockouts, times the item's unit cost. This is a cost view, not lost sales revenue. |
+| Units in overdue shipments | Units in shipments flagged as overdue. |
+| Excess stock cost | For overstocked positions: units above 60 days of supply, times unit cost. |
+| "If nobody acts" chart | For item-stores in stock today, how many would run out on each of the next 14 days, counting only committed supply. Unlike the alert count, it isn't limited to the lead-time window, so it shows the size of the upcoming problem. |
+| DC scorecard | The same measures grouped by the DC that serves each store. Status: on target at 97% in-stock or better, watch from 93% to 97%, below target under 93%. |
+| Top actions | The most severe problems, ranked by severity and then cost at risk, with at most 3 of the same kind so the list stays varied. |
+| Executive summary | Written by the AI from the snapshot when it is enabled. Otherwise it is a fixed template that fills in the same numbers. |
+
+---
+
+## 9. Test data
+
+The synthetic data generator builds:
+
+* 40 items, 3 DCs and 18 stores,
+* 120 days of sales with weekly seasonality,
+* forecasts, safety stock settings, today's inventory and shipments on the way.
+
+It then deliberately plants known problems: negative stock, stockouts, late shipments, overstock, phantom inventory, starving stores next to a full DC, wrong safety stock, forecast bias, demand spikes and projected stockouts. The list of planted problems is saved as an answer key (`planted_anomalies.csv`), and the automated tests check that the agents find them.

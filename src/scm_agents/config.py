@@ -76,6 +76,8 @@ class MetricsConfig(BaseModel):
     forecast_accuracy_lookback_days: int = 28
     spike_window_days: int = 7
     overdue_grace_days: int = 2
+    projection_horizon_days: int = 14
+    overdue_assumed_arrival_days: int = 2
 
 
 class MCPConfig(BaseModel):

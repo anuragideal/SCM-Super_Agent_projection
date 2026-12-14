@@ -70,6 +70,10 @@ class AnomalyRule(ABC):
         """(likely root cause, recommended action) used when the LLM is disabled/unavailable."""
         return ("Rule threshold breached", "Review the item-location with the planner.")
 
+    def severity_for(self, row: pd.Series) -> Severity:
+        """Override to escalate / de-escalate per row (default: configured severity)."""
+        return self.severity
+
     # -- engine -----------------------------------------------------------------
     def required_columns(self) -> set[str]:
         return set()
@@ -88,7 +92,7 @@ class AnomalyRule(ABC):
                 Anomaly(
                     agent=agent,
                     rule=self.name,
-                    severity=self.severity,
+                    severity=self.severity_for(row),
                     level=level,
                     item_id=row.get("item_id"),
                     location_id=row.get("location_id"),

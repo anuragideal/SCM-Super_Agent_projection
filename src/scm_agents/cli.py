@@ -3,6 +3,7 @@
     scm-agents generate-data                      # (re)build synthetic CSVs
     scm-agents run-agent inventory --level item_dc
     scm-agents ask "Why are stores served by DC-01 out of SKU-0003?"
+    scm-agents leadership-report                  # leadership dashboard -> reports/leadership.html
     scm-agents serve-mcp --transport http         # MCP data server
     scm-agents serve-agent inventory              # one agent as an A2A server
     scm-agents serve-all                          # all agents + super agent as A2A servers
@@ -128,6 +129,31 @@ async def _ask(args) -> None:
     _save(args.output, out)
 
 
+async def _leadership(args) -> None:
+    from scm_agents.core.llm import build_chat_model
+    from scm_agents.core.runtime import AgentRuntime
+    from scm_agents.reporting.html import render_leadership_html
+    from scm_agents.reporting.snapshot import build_snapshot, executive_summary, llm_executive_summary
+
+    cfg = _config(args)
+    use_llm = cfg.llm.enabled and not args.no_llm
+    async with AgentRuntime(cfg) as rt:
+        snap = await build_snapshot(rt, reason_with_llm=use_llm, top_n=args.top)
+    summary = executive_summary(snap)
+    if use_llm:
+        try:
+            summary = await llm_executive_summary(build_chat_model(cfg.llm), snap)
+        except Exception as exc:  # keep the template summary
+            snap["errors"].append(f"summary llm: {type(exc).__name__}: {exc}")
+    snap["executive_summary"] = summary
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(render_leadership_html(snap, summary, args.title), encoding="utf-8")
+    print(summary)
+    print(f"\nDashboard written to {out}")
+    _save(args.json, snap)
+
+
 def cmd_serve_mcp(args) -> None:
     from scm_agents.mcp_server.server import build_mcp_server
 
@@ -222,6 +248,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-llm", action="store_true")
     p.add_argument("--output")
     p.set_defaults(func=lambda a: asyncio.run(_ask(a)))
+
+    p = sub.add_parser("leadership-report", parents=[common], help="KPI dashboard (HTML) for leadership")
+    p.add_argument("--output", default="reports/leadership.html")
+    p.add_argument("--json", help="also save the snapshot as JSON")
+    p.add_argument("--title", default="Supply chain health")
+    p.add_argument("--top", type=int, default=10, help="number of top actions")
+    p.add_argument("--no-llm", action="store_true")
+    p.set_defaults(func=lambda a: asyncio.run(_leadership(a)))
 
     p = sub.add_parser("serve-mcp", parents=[common], help="run the MCP data server")
     p.add_argument("--transport", choices=["http", "stdio"], default="http")
