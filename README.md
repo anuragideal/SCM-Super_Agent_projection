@@ -48,10 +48,19 @@ In short: LangChain gives us provider-agnostic models and structured output; Lan
 
 ```bash
 pip install -e ".[dev,bigquery]"
-python main.py -i              # MCP server + 3 agents + super agent, then a question prompt
-python main.py -i --no-llm     # same, rule-based explanations (no API key)
-python main.py                 # services only; the super agent listens on http://127.0.0.1:9100
+python main.py                 # MCP server + 3 agents + super agent + web UI; opens http://127.0.0.1:8080
+python main.py --no-llm        # same, rule-based explanations (no API key)
+python main.py -i              # also a question prompt in the terminal
+python main.py --no-browser    # don't open the browser automatically
 ```
+
+**Web UI** (http://127.0.0.1:8080, no login; it only listens on your own machine):
+* **Chat** - ask a question in plain English. The answer shows which agents ran, counts by severity, the
+  summary, and a findings table you can filter, expand (cause, action, numbers) and download as CSV.
+  Example questions and your recent questions are on the left. "AI explanations" switches the LLM on or off per question.
+* **Leadership dashboard** - the same dashboard as `scm-agents leadership-report`, built live; Refresh rebuilds it.
+* The status pill shows whether every service is up. The UI talks to the super agent over A2A, so it keeps
+  working while the supervisor restarts an agent. Settings: the `web` section of `config/default.yaml`.
 
 `main.py` runs a supervisor. It starts each service as its own process, waits until it answers a
 health check, and restarts it if it crashes or stops answering (backoff 1s, 2s, 4s ... up to 60s;
@@ -80,7 +89,7 @@ scm-agents ask "Which items are over-forecast and overstocked at DC-02?"
 
 scm-agents leadership-report                  # leadership dashboard -> reports/leadership.html
 
-pytest                                        # 41 tests, no network or API key needed
+pytest                                        # 43 tests, no network or API key needed
 ```
 
 ### Run every agent as its own A2A service
@@ -201,9 +210,10 @@ src/scm_agents/
   agents/                    inventory, safety_stock, forecast (+ their rules)
   orchestrator/              SuperAgent (plan, dispatch, synthesize)
   reporting/                 leadership snapshot (KPIs, DC scorecard, outlook, top actions) + HTML dashboard
+  web/                       browser UI: chat API (to the super agent over A2A), dashboard, status page
   supervisor.py              starts every service, health checks, auto-restart with backoff
   cli.py                     scm-agents command
-tests/                       41 tests: data, rules, recall vs planted anomalies, MCP, A2A, orchestrator, plug-ins, supervisor
+tests/                       43 tests: data, rules, recall vs planted anomalies, MCP, A2A, orchestrator, plug-ins, supervisor, web UI
 ```
 
 ## Synthetic data

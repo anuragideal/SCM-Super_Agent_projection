@@ -196,6 +196,15 @@ async def _serve_super(args) -> None:
     await _serve([("super_agent", build_a2a_app(SuperAgent(cfg, remote), f"http://{o.host}:{o.port}"), o.host, o.port)])
 
 
+async def _serve_web(args) -> None:
+    """Browser UI + chatbot. Talks to the super agent over A2A, so start the agents first (main.py does)."""
+    from scm_agents.web.app import build_web_app
+
+    cfg = _config(args)
+    w = cfg.web
+    await _serve([("web UI", build_web_app(cfg), w.host, args.port or w.port)])
+
+
 async def _serve_all(args) -> None:
     """Every agent as its own A2A server; agents reach each other and the super agent reaches them over A2A."""
     from scm_agents.a2a_layer.client import RemoteA2AAgent
@@ -281,6 +290,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("serve-super", parents=[common], help="serve the super agent over A2A")
     p.set_defaults(func=lambda a: asyncio.run(_serve_super(a)))
+
+    p = sub.add_parser("serve-web", parents=[common], help="serve the browser UI and chatbot")
+    p.add_argument("--port", type=int)
+    p.set_defaults(func=lambda a: asyncio.run(_serve_web(a)))
 
     p = sub.add_parser("launch", help="start everything with auto-restart (same as python main.py)",
                        add_help=False)

@@ -222,11 +222,21 @@ It then deliberately plants known problems: negative stock, stockouts, late ship
 2. Starts the data server (MCP) and waits until it answers.
 3. Starts the Inventory, Safety Stock and Forecast agents, each in its own process, and waits until each one answers.
 4. Starts the super agent, which sends questions to the right agents.
-5. Every 5 seconds it checks that each service still answers.
+5. Starts the web page (http://127.0.0.1:8080) and opens it in your browser.
+6. Every 5 seconds it checks that each service still answers.
 
 If a service crashes, it is started again after 1 second. If it crashes again, the wait doubles (2, 4, 8 seconds, up to 60). A service that is running but stops answering 3 checks in a row is also restarted. If one service needs more than 10 restarts in 5 minutes, something is badly wrong, so it is left stopped and shown as FAILED instead of restarting forever.
 
 The agents fetch data from the data server with a fresh connection for every request, so restarting the data server doesn't break the agents.
 
 With `-i` you get a prompt where you can type questions for the super agent. `status` shows every service, `logs NAME` shows the end of a service's log, and `quit` (or Ctrl+C) stops everything. All of these numbers are in the `supervisor` section of `config/default.yaml`.
+
+### The web page
+
+The web page has two tabs.
+
+* **Chat.** Type a question the way you would ask a planner, for example "Why are stores served by DC-01 out of stock?". The super agent decides which agents to ask (see the routing rules above), and the answer shows which agents answered, how many problems they found at each severity, a short summary, and a table of every finding. Click a row to see the likely cause, the suggested action and the numbers behind it. You can filter the table and download it as a spreadsheet (CSV). The "AI explanations" switch decides whether the AI model writes the explanations or the fixed rule text is used.
+* **Leadership dashboard.** The same view described in section 8, built from live data. It is kept for 5 minutes, and Refresh rebuilds it straight away.
+
+There is no login, because the page only listens on your own computer (127.0.0.1). If it is ever put on a shared server, it needs a login in front of it first.
 

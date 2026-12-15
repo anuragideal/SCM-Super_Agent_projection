@@ -86,6 +86,9 @@ class Supervisor:
         o = cfg.orchestrator
         services.append(Service("super_agent", ["serve-super", *common],
                                 f"http://{o.host}:{o.port}/.well-known/agent-card.json", stage=2))
+        if cfg.web.enabled:
+            w = cfg.web
+            services.append(Service("web", ["serve-web", *common], f"http://{w.host}:{w.port}/api/health", stage=3))
         return services
 
     # ------------------------------------------------------------------ process control
@@ -301,6 +304,7 @@ async def run(argv: list[str] | None = None) -> None:
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override a config value")
     ap.add_argument("--interactive", "-i", action="store_true", help="open a prompt to ask the super agent questions")
     ap.add_argument("--no-llm", action="store_true", help="rule-based explanations only")
+    ap.add_argument("--no-browser", action="store_true", help="don't open the web UI in a browser")
     args = ap.parse_args(argv)
 
     sets = list(args.set) + (["llm.enabled=false"] if args.no_llm else [])
@@ -339,6 +343,16 @@ async def run(argv: list[str] | None = None) -> None:
         print("\n" + sup.status_table())
         o = cfg.orchestrator
         print(f"\nSuper agent: http://{o.host}:{o.port}   logs: {sup.log_dir}/   Ctrl+C to stop")
+        if cfg.web.enabled:
+            ui = f"http://{cfg.web.host}:{cfg.web.port}"
+            print(f"Web UI:      {ui}   <- open this in your browser")
+            if cfg.web.open_browser and not args.no_browser:
+                import webbrowser
+
+                try:
+                    webbrowser.open(ui)
+                except Exception:  # no browser available (server, container)
+                    pass
         tasks = [asyncio.create_task(sup.monitor())]
         if args.interactive:
             tasks.append(asyncio.create_task(_console(sup, cfg, args.no_llm)))

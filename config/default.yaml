@@ -194,3 +194,17 @@ supervisor:
   restart_backoff_max_seconds: 60
   max_restarts: 10                    # more restarts than this ...
   restart_window_seconds: 300         # ... within this window marks the service FAILED (left stopped)
+
+web:                                  # browser UI + chatbot (started by main.py)
+  enabled: true
+  host: 127.0.0.1
+  port: 8080
+  open_browser: true                  # open the UI in the default browser on start
+  dashboard_cache_seconds: 300        # rebuild the dashboard at most this often (or press Refresh)
+  example_questions:
+    - Which items are out of stock or about to run out?
+    - Why are stores served by DC-01 out of stock?
+    - Which shipments are overdue?
+    - Is safety stock too low anywhere?
+    - Which items are over-forecast and overstocked at DC-02?
+    - Where is the forecast biased?

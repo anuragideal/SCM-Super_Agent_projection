@@ -118,6 +118,15 @@ class OrchestratorConfig(BaseModel):
     max_anomalies_in_answer: int = 40
 
 
+class WebConfig(BaseModel):
+    enabled: bool = True
+    host: str = "127.0.0.1"
+    port: int = 8080
+    open_browser: bool = True
+    dashboard_cache_seconds: float = 300
+    example_questions: list[str] = Field(default_factory=list)
+
+
 class SupervisorConfig(BaseModel):
     log_dir: str = "logs"
     health_check_interval_seconds: float = 5
@@ -139,6 +148,7 @@ class AppConfig(BaseModel):
     agents: dict[str, AgentConfig] = Field(default_factory=dict)
     orchestrator: OrchestratorConfig = Field(default_factory=OrchestratorConfig)
     supervisor: SupervisorConfig = Field(default_factory=SupervisorConfig)
+    web: WebConfig = Field(default_factory=WebConfig)
 
     def enabled_agents(self) -> dict[str, AgentConfig]:
         return {name: cfg for name, cfg in self.agents.items() if cfg.enabled}

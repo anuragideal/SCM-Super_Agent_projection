@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SCM Super Agent</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --ink: #1b1f24; --muted: #5d6673; --line: #e3e6ea; --soft: #eef1f4;
+  --accent: #2f5bd3; --accent-ink: #ffffff; --user: #e8eefc;
+  --crit: #b3261e; --high: #c45a00; --med: #8a6d00; --low: #2e7d32;
+  --crit-bg: #fbe9e7; --high-bg: #fff1e3; --med-bg: #fbf5dc; --low-bg: #e8f5e9;
+  --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111418; --panel: #1a1e24; --ink: #e7eaee; --muted: #9aa4b1; --line: #2b313a; --soft: #222831;
+    --accent: #7c9cff; --accent-ink: #0d1117; --user: #1f2a44;
+    --crit: #ff8a80; --high: #ffb067; --med: #e6c75a; --low: #81c784;
+    --crit-bg: #3a1d1b; --high-bg: #3a2716; --med-bg: #353014; --low-bg: #1c3320;
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+       background: var(--bg); color: var(--ink); display: flex; flex-direction: column; }
+button, select, textarea, input { font: inherit; color: inherit; }
+header { display: flex; align-items: center; gap: 20px; padding: 10px 20px; background: var(--panel);
+         border-bottom: 1px solid var(--line); }
+header h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+.tabs { display: flex; gap: 4px; }
+.tab { border: 0; background: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; color: var(--muted); }
+.tab.active { background: var(--soft); color: var(--ink); font-weight: 600; }
+.spacer { flex: 1; }
+.switch { display: flex; align-items: center; gap: 8px; color: var(--muted); cursor: pointer; user-select: none; }
+.switch input { accent-color: var(--accent); width: 16px; height: 16px; }
+.switch.disabled { opacity: .55; cursor: not-allowed; }
+.status { position: relative; }
+.status-btn { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 4px 12px;
+              cursor: pointer; display: flex; align-items: center; gap: 8px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; flex: none; }
+.dot.ok { background: var(--low); } .dot.bad { background: var(--crit); }
+.status-pop { position: absolute; right: 0; top: 36px; background: var(--panel); border: 1px solid var(--line);
+              border-radius: 8px; box-shadow: var(--shadow); padding: 10px 14px; min-width: 260px; z-index: 10; display: none; }
+.status-pop.open { display: block; }
+.status-pop div { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.status-pop small { color: var(--muted); display: block; margin-top: 6px; }
+
+main { flex: 1; min-height: 0; display: flex; }
+.view { flex: 1; min-height: 0; display: none; }
+.view.active { display: flex; }
+aside { width: 270px; flex: none; border-right: 1px solid var(--line); padding: 16px; overflow-y: auto; background: var(--panel); }
+aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 4px 0 8px; font-weight: 600; }
+aside button.q { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--panel);
+                 border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; cursor: pointer; }
+aside button.q:hover { border-color: var(--accent); }
+aside .hist button.q { border: 0; padding: 5px 8px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+aside .hist button.q:hover { color: var(--ink); background: var(--soft); }
+aside .note { color: var(--muted); font-size: 12px; margin-top: 18px; }
+
+.chat { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.thread { flex: 1; overflow-y: auto; padding: 24px 24px 8px; }
+.thread-inner { max-width: 1100px; margin: 0 auto; }
+.empty { text-align: center; color: var(--muted); margin-top: 12vh; }
+.empty h2 { color: var(--ink); font-size: 22px; margin-bottom: 6px; font-weight: 650; }
+.msg { margin-bottom: 18px; }
+.msg.user { display: flex; justify-content: flex-end; }
+.msg.user .bubble { background: var(--user); padding: 10px 14px; border-radius: 12px 12px 2px 12px; max-width: 70%; white-space: pre-wrap; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow); }
+.meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+.pill { border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; background: var(--soft); color: var(--ink); }
+.sev-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.sev { display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; padding: 3px 10px; font-weight: 600; font-size: 13px; }
+.sev .n { font-variant-numeric: tabular-nums; }
+.sev.critical { background: var(--crit-bg); color: var(--crit); } .sev.high { background: var(--high-bg); color: var(--high); }
+.sev.medium { background: var(--med-bg); color: var(--med); } .sev.low { background: var(--low-bg); color: var(--low); }
+.sev-tag { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; padding: 1px 7px; border-radius: 4px; white-space: nowrap; }
+.sev-tag.critical { background: var(--crit-bg); color: var(--crit); } .sev-tag.high { background: var(--high-bg); color: var(--high); }
+.sev-tag.medium { background: var(--med-bg); color: var(--med); } .sev-tag.low { background: var(--low-bg); color: var(--low); }
+.answer { line-height: 1.6; }
+.answer p { margin: 0 0 8px; } .answer ul { margin: 0 0 10px; padding-left: 20px; } .answer li { margin: 2px 0; }
+.answer h4 { margin: 12px 0 4px; font-size: 14px; }
+.errors { margin-top: 10px; padding: 8px 12px; border-radius: 8px; background: var(--high-bg); color: var(--high); font-size: 13px; }
+.error-card { border-color: var(--crit); color: var(--crit); }
+details.findings { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+details.findings > summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 8px; }
+details.findings > summary::before { content: "\25B8"; color: var(--muted); transition: transform .15s; }
+details.findings[open] > summary::before { transform: rotate(90deg); }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; align-items: center; }
+.toolbar input, .toolbar select { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 5px 8px; }
+.toolbar input { flex: 1; min-width: 180px; }
+.btn { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+.btn:disabled { opacity: .5; cursor: default; }
+.tbl-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--soft); font-weight: 600; color: var(--muted); font-size: 12px; position: sticky; top: 0; cursor: pointer; white-space: nowrap; }
+tr.row { cursor: pointer; } tr.row:hover td { background: var(--soft); }
+tr.detail td { background: var(--soft); }
+.detail-grid { display: grid; grid-template-columns: 130px 1fr; gap: 4px 12px; padding: 4px 0; }
+.detail-grid b { color: var(--muted); font-weight: 600; }
+.metrics { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.more { margin-top: 8px; }
+.composer { border-top: 1px solid var(--line); background: var(--panel); padding: 12px 24px 16px; }
+.composer-inner { max-width: 1100px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end; }
+.composer textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-height: 44px; max-height: 160px; background: var(--bg); }
+.composer textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.composer select { border: 1px solid var(--line); border-radius: 8px; padding: 9px 8px; background: var(--panel); }
+.composer .btn.primary { padding: 10px 18px; border-radius: 10px; }
+.hint { max-width: 1100px; margin: 6px auto 0; color: var(--muted); font-size: 12px; }
+.thinking { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+.spin { width: 16px; height: 16px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: s 0.8s linear infinite; }
+@keyframes s { to { transform: rotate(360deg); } }
+.dash { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.dash-bar { display: flex; gap: 12px; align-items: center; padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--panel); color: var(--muted); }
+.dash iframe { flex: 1; border: 0; width: 100%; background: var(--bg); }
+@media (max-width: 800px) { aside { display: none; } .msg.user .bubble { max-width: 90%; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>SCM Super Agent</h1>
+  <nav class="tabs">
+    <button class="tab active" data-view="chat">Chat</button>
+    <button class="tab" data-view="dash">Leadership dashboard</button>
+  </nav>
+  <div class="spacer"></div>
+  <label class="switch" id="llmSwitch" title="Ask the AI model to explain each finding">
+    <input type="checkbox" id="useLlm"> <span id="llmLabel">AI explanations</span>
+  </label>
+  <div class="status">
+    <button class="status-btn" id="statusBtn"><span class="dot" id="statusDot"></span><span id="statusText">Checking…</span></button>
+    <div class="status-pop" id="statusPop"></div>
+  </div>
+</header>
+
+<main>
+  <section class="view active" id="view-chat">
+    <aside>
+      <h2>Try asking</h2>
+      <div id="examples"></div>
+      <h2 style="margin-top:18px">Recent</h2>
+      <div class="hist" id="history"><div class="note" style="margin:0">Your questions will show here.</div></div>
+      <div class="note" id="sourceNote"></div>
+    </aside>
+    <div class="chat">
+      <div class="thread" id="thread"><div class="thread-inner" id="threadInner">
+        <div class="empty" id="empty">
+          <h2>Ask about your supply chain</h2>
+          <div>Stockouts, projected stockouts, late shipments, overstock, safety stock and forecast accuracy,<br>
+          at item, item-store or item-DC level. Name an item (SKU-0007) or a location (DC-02, ST-0101) to narrow it down.</div>
+        </div>
+      </div></div>
+      <div class="composer">
+        <div class="composer-inner">
+          <textarea id="q" rows="1" placeholder="e.g. Why are stores served by DC-01 out of stock?"></textarea>
+          <select id="level" title="Level of detail">
+            <option value="">Auto level</option>
+            <option value="item_store">Item × store</option>
+            <option value="item_dc">Item × DC</option>
+            <option value="item">Item</option>
+          </select>
+          <button class="btn primary" id="send">Ask</button>
+        </div>
+        <div class="hint">Enter to send, Shift+Enter for a new line.</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="view" id="view-dash">
+    <div class="dash">
+      <div class="dash-bar">
+        <span id="dashState">The dashboard runs every agent across all locations. It can take a little while the first time.</span>
+        <div class="spacer"></div>
+        <label class="switch" id="dashLlmSwitch"><input type="checkbox" id="dashLlm"> AI summary</label>
+        <button class="btn" id="dashRefresh">Refresh</button>
+      </div>
+      <iframe id="dashFrame" title="Leadership dashboard"></iframe>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const SEV = ["critical", "high", "medium", "low"];
+const SEV_RANK = {critical: 0, high: 1, medium: 2, low: 3};
+const PAGE = 50;
+let info = {llm_enabled: false, examples: []};
+let history = JSON.parse(localStorage.getItem("scm-history") || "[]");
+let busy = false;
+
+// ---------------------------------------------------------------- tabs
+document.querySelectorAll(".tab").forEach((t) => t.onclick = () => {
+  document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x === t));
+  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + t.dataset.view));
+  if (t.dataset.view === "dash" && !$("#dashFrame").src) loadDashboard(false);
+});
+
+// ---------------------------------------------------------------- info + status
+async function loadInfo() {
+  try { info = await (await fetch("/api/info")).json(); } catch (e) { return; }
+  const box = $("#examples");
+  box.innerHTML = "";
+  for (const q of info.examples) {
+    const b = document.createElement("button"); b.className = "q"; b.textContent = q;
+    b.onclick = () => ask(q); box.appendChild(b);
+  }
+  const sw = $("#useLlm");
+  if (info.llm_enabled) {
+    sw.checked = localStorage.getItem("scm-llm") !== "0";
+    $("#llmSwitch").title = "Explain findings with " + info.llm;
+  } else {
+    sw.checked = false; sw.disabled = true; $("#llmSwitch").classList.add("disabled");
+    $("#llmSwitch").title = "Started with --no-llm or llm.enabled=false: explanations are rule-based";
+    $("#dashLlm").disabled = true; $("#dashLlmSwitch").classList.add("disabled");
+    $("#llmLabel").textContent = "AI off (rule-based)";
+  }
+  sw.onchange = () => localStorage.setItem("scm-llm", sw.checked ? "1" : "0");
+  $("#sourceNote").textContent = "Data source: " + info.data_source + " · agents: " + info.agents.join(", ");
+}
+
+async function loadStatus() {
+  let s;
+  try { s = (await (await fetch("/api/status")).json()).services; }
+  catch (e) { $("#statusDot").className = "dot bad"; $("#statusText").textContent = "UI server unreachable"; return; }
+  const up = s.filter((x) => x.ok).length;
+  $("#statusDot").className = "dot " + (up === s.length ? "ok" : "bad");
+  $("#statusText").textContent = up === s.length ? "All services up" : `${up} of ${s.length} services up`;
+  $("#statusPop").innerHTML = s.map((x) => `<div><span class="dot ${x.ok ? "ok" : "bad"}"></span>${esc(x.name)}
+    <span style="margin-left:auto;color:var(--muted)">${x.ok ? "up" : "down"}</span></div>`).join("") +
+    `<small>A service that is down is restarted automatically.</small>`;
+}
+$("#statusBtn").onclick = (e) => { e.stopPropagation(); $("#statusPop").classList.toggle("open"); };
+document.addEventListener("click", () => $("#statusPop").classList.remove("open"));
+
+// ---------------------------------------------------------------- history
+function renderHistory() {
+  const box = $("#history");
+  if (!history.length) return;
+  box.innerHTML = "";
+  for (const q of history.slice(0, 15)) {
+    const b = document.createElement("button"); b.className = "q"; b.textContent = q; b.title = q;
+    b.onclick = () => { $("#q").value = q; $("#q").focus(); autosize(); };
+    box.appendChild(b);
+  }
+}
+function remember(q) {
+  history = [q, ...history.filter((x) => x !== q)].slice(0, 30);
+  localStorage.setItem("scm-history", JSON.stringify(history));
+  renderHistory();
+}
+
+// ---------------------------------------------------------------- answer formatting
+function inline(s) {
+  return esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/^\[([a-z_]+)\]/, '<span class="pill">$1</span>');
+}
+function formatAnswer(text) {
+  const out = []; let list = false;
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.trimEnd();
+    const m = line.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)$/);
+    if (m) { if (!list) { out.push("<ul>"); list = true; } out.push("<li>" + inline(m[1]) + "</li>"); continue; }
+    if (list) { out.push("</ul>"); list = false; }
+    if (!line.trim()) continue;
+    const h = line.match(/^#{1,4}\s+(.*)$/);
+    out.push(h ? "<h4>" + inline(h[1]) + "</h4>" : "<p>" + inline(line) + "</p>");
+  }
+  if (list) out.push("</ul>");
+  return out.join("");
+}
+const fmtMetric = (v) => typeof v === "number" ? (Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, {maximumFractionDigits: 2})) : esc(v);
+const ruleName = (r) => String(r).replace(/_/g, " ");
+
+// ---------------------------------------------------------------- findings table
+function findingsBlock(resp) {
+  const wrap = document.createElement("details");
+  wrap.className = "findings";
+  const all = resp.anomalies.slice().sort((a, b) => SEV_RANK[a.severity] - SEV_RANK[b.severity]);
+  wrap.innerHTML = `<summary>Findings (${all.length.toLocaleString()})</summary>
+    <div class="toolbar">
+      <input type="search" placeholder="Filter by item, location, rule or text">
+      <select class="f-sev"><option value="">All severities</option>${SEV.map((s) => `<option>${s}</option>`).join("")}</select>
+      <select class="f-agent"><option value="">All agents</option>${Object.keys(resp.counts_by_agent).map((a) => `<option>${esc(a)}</option>`).join("")}</select>
+      <button class="btn csv">Download CSV</button>
+    </div>
+    <div class="tbl-wrap"><table><thead><tr>
+      <th>Severity</th><th>Item</th><th>Location</th><th>Problem</th><th>What we found</th><th>Agent</th>
+    </tr></thead><tbody></tbody></table></div>
+    <div class="more"></div>`;
+  const tbody = wrap.querySelector("tbody"), more = wrap.querySelector(".more");
+  const fText = wrap.querySelector("input"), fSev = wrap.querySelector(".f-sev"), fAgent = wrap.querySelector(".f-agent");
+  let shown = PAGE, rows = all;
+
+  function filter() {
+    const t = fText.value.trim().toLowerCase();
+    rows = all.filter((a) => (!fSev.value || a.severity === fSev.value) && (!fAgent.value || a.agent === fAgent.value) &&
+      (!t || [a.item_id, a.location_id, a.rule, a.message, a.explanation, a.root_cause].join(" ").toLowerCase().includes(t)));
+    shown = PAGE; draw();
+  }
+  function draw() {
+    tbody.innerHTML = "";
+    for (const a of rows.slice(0, shown)) {
+      const tr = document.createElement("tr"); tr.className = "row";
+      tr.innerHTML = `<td><span class="sev-tag ${a.severity}">${a.severity}</span></td>
+        <td class="mono">${esc(a.item_id || "all")}</td><td class="mono">${esc(a.location_id || "all")}</td>
+        <td>${esc(ruleName(a.rule))}</td><td>${esc(a.message)}</td><td>${esc(a.agent)}</td>`;
+      tr.onclick = () => {
+        const next = tr.nextElementSibling;
+        if (next && next.classList.contains("detail")) { next.remove(); return; }
+        const d = document.createElement("tr"); d.className = "detail";
+        const metrics = Object.entries(a.metrics || {}).filter(([, v]) => v !== null && v !== "")
+          .map(([k, v]) => `${esc(k)}=${fmtMetric(v)}`).join("  ·  ");
+        d.innerHTML = `<td colspan="6"><div class="detail-grid">
+          ${a.root_cause ? `<b>Likely cause</b><span>${esc(a.root_cause)}</span>` : ""}
+          ${a.explanation ? `<b>Explanation</b><span>${esc(a.explanation)}</span>` : ""}
+          ${a.recommended_action ? `<b>Action</b><span>${esc(a.recommended_action)}</span>` : ""}
+          <b>Level</b><span>${esc({item: "item (all locations)", item_store: "item × store", item_dc: "item × DC"}[a.level] || a.level)}</span>
+          <b>Explained by</b><span>${esc(a.reasoned_by || "rules")}${a.confidence != null ? ` (confidence ${Math.round(a.confidence * 100)}%)` : ""}</span>
+          ${metrics ? `<b>Numbers</b><span class="metrics">${metrics}</span>` : ""}
+        </div></td>`;
+        tr.after(d);
+      };
+      tbody.appendChild(tr);
+    }
+    more.innerHTML = "";
+    if (rows.length > shown) {
+      const b = document.createElement("button"); b.className = "btn";
+      b.textContent = `Show more (${(rows.length - shown).toLocaleString()} left)`;
+      b.onclick = () => { shown += PAGE * 2; draw(); }; more.appendChild(b);
+    } else if (!rows.length) more.textContent = "No findings match these filters.";
+  }
+  fText.oninput = filter; fSev.onchange = filter; fAgent.onchange = filter;
+  wrap.querySelector(".csv").onclick = () => {
+    const cols = ["severity", "agent", "rule", "level", "item_id", "location_id", "message", "root_cause", "explanation", "recommended_action"];
+    const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const csv = [cols.join(","), ...rows.map((a) => cols.map((c) => q(a[c])).join(","))].join("\n");
+    const url = URL.createObjectURL(new Blob([csv], {type: "text/csv"}));
+    const link = Object.assign(document.createElement("a"), {href: url, download: "scm-findings.csv"});
+    link.click(); URL.revokeObjectURL(url);
+  };
+  draw();
+  if (all.length && all.length <= 15) wrap.open = true;
+  return wrap;
+}
+
+function answerCard(resp) {
+  const card = document.createElement("div"); card.className = "card";
+  const plan = (resp.stats && resp.stats.plan) || [];
+  const agents = [...new Set(plan.map((t) => t.agent))];
+  const sevCounts = SEV.filter((s) => resp.counts_by_severity[s])
+    .map((s) => `<span class="sev ${s}"><span class="n">${resp.counts_by_severity[s].toLocaleString()}</span> ${s}</span>`).join("");
+  card.innerHTML = `<div class="meta">
+      <span>Answered by</span>${agents.map((a) => `<span class="pill">${esc(a)}</span>`).join("") || '<span class="pill">super agent</span>'}
+      <span>· ${resp.records_analyzed.toLocaleString()} records checked · ${resp.seconds}s · ${resp.used_llm ? "AI explanations" : "rule-based explanations"}</span>
+    </div>
+    ${sevCounts ? `<div class="sev-row">${sevCounts}</div>` : ""}
+    <div class="answer">${formatAnswer(resp.summary) || "<p>No problems found for this question.</p>"}</div>
+    ${resp.errors && resp.errors.length ? `<div class="errors"><b>Notes:</b> ${resp.errors.map(esc).join("<br>")}</div>` : ""}`;
+  if (resp.anomalies.length) card.appendChild(findingsBlock(resp));
+  return card;
+}
+
+// ---------------------------------------------------------------- ask
+function addMsg(cls, node) {
+  $("#empty")?.remove();
+  const m = document.createElement("div"); m.className = "msg " + cls;
+  m.appendChild(node); $("#threadInner").appendChild(m);
+  $("#thread").scrollTop = $("#thread").scrollHeight;
+  return m;
+}
+async function ask(text) {
+  const q = (text ?? $("#q").value).trim();
+  if (!q || busy) return;
+  busy = true; $("#send").disabled = true; $("#q").value = ""; autosize();
+  remember(q);
+  const bubble = document.createElement("div"); bubble.className = "bubble"; bubble.textContent = q;
+  addMsg("user", bubble);
+  const wait = document.createElement("div"); wait.className = "card thinking";
+  const useLlm = $("#useLlm").checked;
+  wait.innerHTML = `<div class="spin"></div><span>Asking the agents${useLlm ? " and the AI model" : ""}… <span class="secs">0s</span></span>`;
+  const msg = addMsg("bot", wait);
+  const t0 = Date.now();
+  const timer = setInterval(() => wait.querySelector(".secs").textContent = Math.round((Date.now() - t0) / 1000) + "s", 1000);
+  try {
+    const r = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({question: q, use_llm: useLlm, level: $("#level").value || null})});
+    const data = await r.json();
+    msg.innerHTML = "";
+    if (!r.ok) throw new Error(data.error || r.statusText);
+    msg.appendChild(answerCard(data));
+  } catch (e) {
+    msg.innerHTML = `<div class="card error-card">${esc(e.message)}</div>`;
+    loadStatus();
+  } finally {
+    clearInterval(timer); busy = false; $("#send").disabled = false; $("#q").focus();
+    msg.scrollIntoView({block: "start", behavior: "smooth"});
+  }
+}
+function autosize() { const t = $("#q"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; }
+$("#q").addEventListener("input", autosize);
+$("#q").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } });
+$("#send").onclick = () => ask();
+
+// ---------------------------------------------------------------- dashboard
+function loadDashboard(refresh) {
+  const llm = $("#dashLlm").checked ? 1 : 0;
+  $("#dashState").textContent = "Building the dashboard from every agent…";
+  const f = $("#dashFrame");
+  f.onload = () => $("#dashState").textContent = "Updated " + new Date().toLocaleTimeString() + ". Refresh to rebuild it with the latest data.";
+  f.src = `/dashboard?llm=${llm}${refresh ? "&refresh=1" : ""}&t=${Date.now()}`;
+}
+$("#dashRefresh").onclick = () => loadDashboard(true);
+$("#dashLlm").onchange = () => loadDashboard(false);
+
+loadInfo(); loadStatus(); renderHistory();
+setInterval(loadStatus, 10000);
+$("#q").focus();
+</script>
+</body>
+</html>
