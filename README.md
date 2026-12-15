@@ -80,16 +80,16 @@ scm-agents list-agents                        # agents, rules and parameters fro
 # rule-based run (no API key needed)
 scm-agents run-agent inventory --level item_store --no-llm
 scm-agents run-agent inventory --level item_dc --no-llm
-scm-agents ask "Why are stores served by DC-01 out of stock?" --no-llm
+scm-agents ask "Why are stores served by DC 901 out of stock?" --no-llm
 
 # with LLM reasoning (the LLM by default)
 export LLM_API_KEY=...                  # or run `your provider's login`
 scm-agents run-agent inventory --level item_dc --output reports/inventory_dc.json
-scm-agents ask "Which items are over-forecast and overstocked at DC-02?"
+scm-agents ask "Which items are over-forecast and overstocked at DC 902?"
 
 scm-agents leadership-report                  # leadership dashboard -> reports/leadership.html
 
-pytest                                        # 43 tests, no network or API key needed
+pytest                                        # 46 tests, no network or API key needed
 ```
 
 ### Run every agent as its own A2A service
@@ -97,7 +97,7 @@ pytest                                        # 43 tests, no network or API key 
 ```bash
 scm-agents serve-mcp                                             # MCP data server on :8100 (HTTP)
 scm-agents serve-all  --config config/a2a.yaml                   # agents on :9101-9103, super agent on :9100
-scm-agents ask "Stockouts at DC-02 stores?" --config config/a2a.yaml   # client calls agents over A2A
+scm-agents ask "Stockouts at DC 902 stores?" --config config/a2a.yaml   # client calls agents over A2A
 curl http://127.0.0.1:9101/.well-known/agent-card.json           # A2A agent card
 ```
 
@@ -213,9 +213,11 @@ src/scm_agents/
   web/                       browser UI: chat API (to the super agent over A2A), dashboard, status page
   supervisor.py              starts every service, health checks, auto-restart with backoff
   cli.py                     scm-agents command
-tests/                       43 tests: data, rules, recall vs planted anomalies, MCP, A2A, orchestrator, plug-ins, supervisor, web UI
+tests/                       46 tests: data, rules, recall vs planted anomalies, MCP, A2A, orchestrator, plug-ins, supervisor, web UI
 ```
 
 ## Synthetic data
 
-`scm-agents generate-data` builds items, stores, DCs, 120 days of sales, forecasts, safety stock policy, inventory snapshot and in-transit shipments, then **plants known anomalies** and writes the answer key to `planted_anomalies.csv`. The tests check that agents find them (for example ≥ 80% recall for stockouts, negative on-hand and overdue shipments). Sizes, seed, date and anomaly rates are under `data_source.synthetic`.
+`scm-agents generate-data` builds items, stores, DCs, 120 days of sales, forecasts, safety stock policy, inventory snapshot and in-transit shipments, then **plants known anomalies** and writes the answer key to `planted_anomalies.csv`. The tests check that agents find them (for example ≥ 80% recall for stockouts, negative on-hand and overdue shipments). Sizes, seed, date and anomaly rates are under `data_source.synthetic`. Ids are number-only strings like BigQuery's: items `1001`-`1040`, stores `1`-`18`, DCs `901`-`903`. The data is rebuilt automatically when those settings change.
+
+Questions name ids in plain words ("stock level of item 1003 at store 1", "stores served by DC 901"); the patterns are `orchestrator.item_id_patterns`, `store_id_patterns` and `dc_id_patterns`. Unknown ids are reported ("Item 953 is not in the data") instead of falling back to a full scan, and questions about specific item-locations also return their current position (on hand, in transit, days of supply, ...).

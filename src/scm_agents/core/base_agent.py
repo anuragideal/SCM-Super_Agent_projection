@@ -65,6 +65,9 @@ class BaseAgent(ABC):
     #: drop an anomaly when another rule already fired on the same item-location,
     #: e.g. {"stockout": ["negative_on_hand"]}
     suppressed_by: ClassVar[dict[str, list[str]]] = {}
+    #: columns shown as the current position when a question names specific items / locations:
+    #: column -> (label, kind) with kind "num", "pct" or "text"
+    position_columns: ClassVar[dict[str, tuple[str, str]]] = {}
 
     def __init__(
         self,
@@ -102,7 +105,7 @@ class BaseAgent(ABC):
             item_ids=items or None,
             location_ids=locs or None,
             reason_with_llm=False,
-            params={"consult_peers": False},
+            params={"consult_peers": False, "check_ids": False},
         )
 
     # ------------------------------------------------------------------ graph
@@ -124,15 +127,41 @@ class BaseAgent(ABC):
     def _level(self, request: AgentRequest) -> Level:
         return Level(request.level or self.params.get("default_level", Level.ITEM_STORE))
 
+    async def unknown_ids(self, request: AgentRequest) -> dict[str, list[str]]:
+        """Requested item / location ids that are not in the master data at all."""
+        out: dict[str, list[str]] = {}
+        if request.item_ids:
+            df, _ = await self.call_tool_df("get_items", item_ids=list(request.item_ids))
+            known = set(df["item_id"].astype(str)) if "item_id" in df else set()
+            out["items"] = [i for i in request.item_ids if str(i) not in known]
+        if request.location_ids:
+            df, _ = await self.call_tool_df("get_locations")
+            known = set(df["location_id"].astype(str)) if "location_id" in df else set()
+            out["locations"] = [i for i in request.location_ids if str(i) not in known]
+        return {k: v for k, v in out.items() if v}
+
     async def _node_fetch(self, state: AgentState) -> AgentState:
         t = time.perf_counter()
         request = state["request"]
         level = self._level(request)
-        df, ctx = await self.fetch(request, level)
+        errors = list(state.get("errors", []))
+        not_found: dict[str, list[str]] = {}
+        if request.params.get("check_ids", True) and (request.item_ids or request.location_ids):
+            try:
+                not_found = await self.unknown_ids(request)
+            except Exception as exc:  # the check is a courtesy; never block the analysis on it
+                errors.append(f"id check: {type(exc).__name__}: {exc}")
+        nothing_left = (request.item_ids and len(not_found.get("items", [])) == len(request.item_ids)) or \
+            (request.location_ids and len(not_found.get("locations", [])) == len(request.location_ids))
+        if nothing_left:  # every requested item (or location) is unknown: nothing to analyse
+            df, ctx = pd.DataFrame(), {}
+        else:
+            df, ctx = await self.fetch(request, level)
         return {
             "level": level,
             "records": df.to_dict("records"),
-            "context": ctx,
+            "context": {**ctx, "not_found": not_found},
+            "errors": errors,
             "timings": {"fetch": time.perf_counter() - t},
         }
 
@@ -141,6 +170,8 @@ class BaseAgent(ABC):
         df = pd.DataFrame(state["records"])
         anomalies: list[Anomaly] = []
         errors = list(state.get("errors", []))
+        if df.empty:
+            return {"anomalies": [], "errors": errors}
         for rule in self.rules:
             try:
                 anomalies.extend(rule.evaluate(df, state["level"], self.name))
@@ -222,8 +253,59 @@ class BaseAgent(ABC):
 
     async def _node_report(self, state: AgentState) -> AgentState:
         if not state.get("anomalies"):
+            if not state.get("records"):
+                return {"summary": f"{self.name}: no records match this question."}
             return {"summary": f"{self.name}: no anomalies found for this scope."}
         return {}
+
+    # ------------------------------------------------------------------ position + not-found text
+    @staticmethod
+    def _fmt(value: Any, kind: str) -> str:
+        if value is None or (isinstance(value, float) and pd.isna(value)):
+            return "none" if kind == "text" else "-"
+        if kind == "pct":
+            return f"{float(value) * 100:.0f}%"
+        if kind == "num" and isinstance(value, (int, float)):
+            return f"{value:,.0f}" if float(value).is_integer() else f"{value:,.1f}"
+        return str(value)
+
+    @staticmethod
+    def where(row: dict[str, Any]) -> str:
+        loc, kind = row.get("location_id"), row.get("location_type")
+        if not loc or loc == "ALL":
+            return f"item {row.get('item_id')} (all locations)"
+        label = {"store": "store", "dc": "DC"}.get(str(kind), "location")
+        return f"item {row.get('item_id')} at {label} {loc}"
+
+    def positions(self, request: AgentRequest, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Current numbers for the item-locations a question names (empty for broad questions)."""
+        limit = int(self.params.get("position_row_limit", 25))
+        if not self.position_columns or not (request.item_ids or request.location_ids) or not records \
+                or len(records) > limit or not request.params.get("check_ids", True):
+            return []
+        keep = ["item_id", "location_id", "location_type", *self.position_columns]
+        default_type = {Level.ITEM_STORE: "store", Level.ITEM_DC: "dc"}.get(self._level(request))
+        return [{**{k: r.get(k) for k in keep if k in r}, "location_type": r.get("location_type") or default_type}
+                for r in records]
+
+    def position_text(self, rows: list[dict[str, Any]]) -> str:
+        lines = []
+        for r in rows:
+            parts = [f"{label} {self._fmt(r.get(col), kind)}" for col, (label, kind) in self.position_columns.items()
+                     if col in r]
+            lines.append(f"  - {self.where(r)}: " + ", ".join(parts))
+        return "\n".join(lines)
+
+    @staticmethod
+    def not_found_text(not_found: dict[str, list[str]]) -> str:
+        parts = []
+        if not_found.get("items"):
+            ids = not_found["items"]
+            parts.append(("item " if len(ids) == 1 else "items ") + ", ".join(map(str, ids)))
+        if not_found.get("locations"):
+            ids = not_found["locations"]
+            parts.append(("location " if len(ids) == 1 else "locations ") + ", ".join(map(str, ids)))
+        return f"Not found in the data: {' and '.join(parts)}." if parts else ""
 
     # ------------------------------------------------------------------ public
     async def run(self, request: AgentRequest) -> AgentResponse:
@@ -241,6 +323,20 @@ class BaseAgent(ABC):
         )
         resp.stats["by_severity"] = resp.counts_by_severity()
         resp.stats["by_rule"] = resp.counts_by_rule()
+        not_found = (state.get("context") or {}).get("not_found") or {}
+        positions = self.positions(request, state.get("records", []))
+        head = []
+        if not_found:
+            resp.stats["not_found"] = not_found
+            head.append(self.not_found_text(not_found))
+        if positions:
+            resp.stats["positions"] = positions
+            resp.stats["position_columns"] = [[c, label] for c, (label, _) in self.position_columns.items()]  # ordered
+            head.append(f"Current position ({self.name}):\n" + self.position_text(positions))
+        if head:
+            resp.stats["base_summary"] = resp.summary
+            resp.stats["position_text"] = self.position_text(positions) if positions else ""
+            resp.summary = "\n".join([*head, resp.summary])
         return resp
 
     def skills_spec(self) -> list[SkillSpec]:

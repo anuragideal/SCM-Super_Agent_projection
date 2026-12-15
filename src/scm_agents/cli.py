@@ -2,7 +2,7 @@
 
     scm-agents generate-data                      # (re)build synthetic CSVs
     scm-agents run-agent inventory --level item_dc
-    scm-agents ask "Why are stores served by DC-01 out of SKU-0003?"
+    scm-agents ask "Why are stores served by DC 901 out of item 1003?"
     scm-agents leadership-report                  # leadership dashboard -> reports/leadership.html
     scm-agents serve-mcp --transport http         # MCP data server
     scm-agents serve-agent inventory              # one agent as an A2A server

@@ -8,7 +8,7 @@ from .conftest import StubChat
 
 def _anoms(n):
     return [Anomaly(agent="t", rule="stockout", severity=Severity.HIGH, level=Level.ITEM_STORE,
-                    item_id=f"SKU-{i:04d}", location_id="ST-0101", message="m") for i in range(n)]
+                    item_id=f"SKU-{i:04d}", location_id="1", message="m") for i in range(n)]
 
 
 async def test_reasoner_enriches_in_batches():

@@ -50,6 +50,10 @@ class SyntheticConfig(BaseModel):
     n_items: int = 40
     n_dcs: int = 3
     stores_per_dc: int = 6
+    # ids are number-only strings, like the BigQuery tables: items 1001.., stores 1.., DCs 901..
+    item_id_start: int = 1001
+    store_id_start: int = 1
+    dc_id_start: int = 901
     history_days: int = 120
     forecast_horizon_days: int = 28
     as_of_date: date | None = None
@@ -113,8 +117,14 @@ class OrchestratorConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = 9100
     keyword_routes: dict[str, list[str]] = Field(default_factory=dict)
-    item_id_pattern: str = r"SKU-\d+"
-    location_id_pattern: str = r"(?:ST|DC)-\d+"
+    # Regexes that pull ids out of a question. Group 1 holds one id or a list ("1001, 1002 and 1003");
+    # every run of digits in it becomes an id.
+    item_id_patterns: list[str] = Field(default_factory=lambda: [
+        r"\b(?:items?|skus?|articles?|products?)\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)"])
+    store_id_patterns: list[str] = Field(default_factory=lambda: [
+        r"\b(?:stores?|shops?|outlets?)\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)"])
+    dc_id_patterns: list[str] = Field(default_factory=lambda: [
+        r"\b(?:dcs?|warehouses?|distribution\s+cent(?:er|re)s?)\s*(?:#|no\.?|number|ids?)?\s*[:=-]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)"])
     max_anomalies_in_answer: int = 40
 
 

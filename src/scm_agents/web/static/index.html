@@ -81,6 +81,9 @@ aside .note { color: var(--muted); font-size: 12px; margin-top: 18px; }
 .answer { line-height: 1.6; }
 .answer p { margin: 0 0 8px; } .answer ul { margin: 0 0 10px; padding-left: 20px; } .answer li { margin: 2px 0; }
 .answer h4 { margin: 12px 0 4px; font-size: 14px; }
+.pos { margin: 0 0 14px; }
+.pos h5 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.pos td.num, .pos th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .errors { margin-top: 10px; padding: 8px 12px; border-radius: 8px; background: var(--high-bg); color: var(--high); font-size: 13px; }
 .error-card { border-color: var(--crit); color: var(--crit); }
 details.findings { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
@@ -152,12 +155,12 @@ tr.detail td { background: var(--soft); }
         <div class="empty" id="empty">
           <h2>Ask about your supply chain</h2>
           <div>Stockouts, projected stockouts, late shipments, overstock, safety stock and forecast accuracy,<br>
-          at item, item-store or item-DC level. Name an item (SKU-0007) or a location (DC-02, ST-0101) to narrow it down.</div>
+          at item, item-store or item-DC level. Name an item (item 1007), a store (store 1) or a DC (DC 902) to narrow it down.</div>
         </div>
       </div></div>
       <div class="composer">
         <div class="composer-inner">
-          <textarea id="q" rows="1" placeholder="e.g. Why are stores served by DC-01 out of stock?"></textarea>
+          <textarea id="q" rows="1" placeholder="e.g. Why are stores served by DC 901 out of stock?"></textarea>
           <select id="level" title="Level of detail">
             <option value="">Auto level</option>
             <option value="item_store">Item × store</option>
@@ -308,7 +311,7 @@ function findingsBlock(resp) {
     for (const a of rows.slice(0, shown)) {
       const tr = document.createElement("tr"); tr.className = "row";
       tr.innerHTML = `<td><span class="sev-tag ${a.severity}">${a.severity}</span></td>
-        <td class="mono">${esc(a.item_id || "all")}</td><td class="mono">${esc(a.location_id || "all")}</td>
+        <td class="mono">${esc(a.item_id || "all")}</td><td>${whereLabel({location_id: a.location_id, location_type: a.location_type || {item_store: "store", item_dc: "dc"}[a.level]})}</td>
         <td>${esc(ruleName(a.rule))}</td><td>${esc(a.message)}</td><td>${esc(a.agent)}</td>`;
       tr.onclick = () => {
         const next = tr.nextElementSibling;
@@ -349,6 +352,35 @@ function findingsBlock(resp) {
   return wrap;
 }
 
+const PCT = new Set(["service_level", "coverage_vs_ss", "wape", "bias_pct"]);
+function fmtPos(col, v) {
+  if (v === null || v === undefined || v === "") return col.endsWith("_date") ? "none" : "–";
+  if (typeof v !== "number") return esc(v);
+  if (PCT.has(col)) return Math.round(v * 100) + "%";
+  return Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, {maximumFractionDigits: 1});
+}
+function whereLabel(r) {
+  if (!r.location_id || r.location_id === "ALL") return "all locations";
+  return ({store: "Store ", dc: "DC "}[r.location_type] || "") + esc(r.location_id);
+}
+function positionsBlock(positions) {
+  let html = "";
+  for (const [agent, p] of Object.entries(positions || {})) {
+    const cols = Array.isArray(p.columns) ? p.columns : Object.entries(p.columns);
+    html += `<div class="pos"><h5>Current position · ${esc(agent.replace("_", " "))}</h5><div class="tbl-wrap"><table>
+      <thead><tr><th>Item</th><th>Location</th>${cols.map(([, l]) => `<th class="num">${esc(l)}</th>`).join("")}</tr></thead>
+      <tbody>${p.rows.map((r) => `<tr><td class="mono">${esc(r.item_id)}</td><td>${whereLabel(r)}</td>
+        ${cols.map(([c]) => `<td class="num">${fmtPos(c, r[c])}</td>`).join("")}</tr>`).join("")}</tbody></table></div></div>`;
+  }
+  return html;
+}
+// the position tables already show these numbers, so drop the same lines from the text answer
+function stripPositionLines(resp) {
+  if (!resp.stats || !resp.stats.positions || !Object.keys(resp.stats.positions).length) return resp.summary;
+  return String(resp.summary || "").split("\n")
+    .filter((l) => !/^\s*-\s+item \S+ (at (store|DC|location) \S+|\(all locations\)): /.test(l)).join("\n");
+}
+
 function answerCard(resp) {
   const card = document.createElement("div"); card.className = "card";
   const plan = (resp.stats && resp.stats.plan) || [];
@@ -360,7 +392,8 @@ function answerCard(resp) {
       <span>· ${resp.records_analyzed.toLocaleString()} records checked · ${resp.seconds}s · ${resp.used_llm ? "AI explanations" : "rule-based explanations"}</span>
     </div>
     ${sevCounts ? `<div class="sev-row">${sevCounts}</div>` : ""}
-    <div class="answer">${formatAnswer(resp.summary) || "<p>No problems found for this question.</p>"}</div>
+    ${positionsBlock(resp.stats && resp.stats.positions)}
+    <div class="answer">${formatAnswer(stripPositionLines(resp)) || "<p>No problems found for this question.</p>"}</div>
     ${resp.errors && resp.errors.length ? `<div class="errors"><b>Notes:</b> ${resp.errors.map(esc).join("<br>")}</div>` : ""}`;
   if (resp.anomalies.length) card.appendChild(findingsBlock(resp));
   return card;

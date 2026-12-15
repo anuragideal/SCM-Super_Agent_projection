@@ -28,13 +28,33 @@ Every agent can look at the data at three levels:
 | Level | One row is... | Example question |
 |---|---|---|
 | Item | one product across the whole network | "Which products are at risk overall?" |
-| Item × store | one product in one store | "Is SKU-0012 OK at store ST-0103?" |
-| Item × DC | one product in one distribution center | "Is DC-02 holding too much of SKU-0007?" |
+| Item × store | one product in one store | "Is item 1012 OK at store 3?" |
+| Item × DC | one product in one distribution center | "Is DC 902 holding too much of item 1007?" |
 
 Two conventions matter:
 
 * A DC's **demand** is the total sales of the stores it serves.
 * If you name a DC while asking about stores, the agent looks at **the stores served by that DC**.
+
+### How a question is read
+
+Item, store and DC ids are plain numbers stored as text (for example item `1003`, store `1`, DC `901`), the same as in BigQuery. The super agent picks them out of your wording:
+
+| You type | It reads |
+|---|---|
+| "stock level of item 1003 at store 1" | item 1003, store 1 |
+| "items 1001, 1002 and 1003 at stores 4 & 5" | items 1001, 1002, 1003; stores 4, 5 |
+| "stores served by DC 901" | DC 901 (and looks at its stores) |
+| "warehouse #903", "sku 1004", "store no. 2" | DC 903, item 1004, store 2 |
+
+A number only counts as an id when it follows a word like item, sku, product, store, shop, DC or warehouse. "Top 10 items" doesn't make 10 an item. These patterns are in the `orchestrator` section of `config/default.yaml`, so they can be changed without touching code.
+
+Which specialists answer depends on keywords: "stock level", "on hand", "out of stock" or "shipment" go to the Inventory agent, "safety stock" or "service level" to the Safety Stock agent, and "forecast", "bias" or "demand" to the Forecast agent. When no keyword matches, all three answer.
+
+Then two checks happen before any analysis:
+
+1. **Does the id exist?** Each agent looks the ids up in the item and location lists. If an id isn't there, the answer says so at the top ("Item 953 is not in the data"). If none of the requested items exist, nothing else is analysed, so you never get a scan of everything by mistake. Ids must match exactly.
+2. **Current position.** When a question names specific items or locations (up to 25 item-location rows), each agent also returns the current numbers. The Inventory agent returns on hand, allocated, in transit, overdue, on order, safety stock, average daily demand, days of supply and the projected stockout date. The Safety Stock agent returns safety stock, the recommended level, service level, lead time and coverage. The Forecast agent returns the next 28 days' forecast, recent sales against forecast, the error (WAPE) and the bias. In the web page these numbers appear as a "Current position" table above the findings.
 
 ---
 
@@ -95,7 +115,7 @@ To avoid double counting, a stockout is not reported again when the same item-lo
 4. Stock never goes below zero. A later shipment brings it back up, and the walk continues.
 5. The first day stock falls below safety stock is also recorded.
 
-**Worked example (from the test data).** SKU-0003 at store ST-0101 has 4 units available, nothing on the way, a forecast of 2.95, 2.15 and 3.12 units for the next three days, and a 4-day replenishment lead time.
+**Worked example (from the test data).** Item 1003 at store 1 has 4 units available, nothing on the way, a forecast of 2.95, 2.15 and 3.12 units for the next three days, and a 4-day replenishment lead time.
 
 * Day 1: 4 minus 2.95 leaves 1.05.
 * Day 2: 2.15 is needed but only 1.05 is left, so 1.1 units are short. The projected stockout is on **day 2**.
@@ -206,9 +226,11 @@ It then rolls the results up as follows.
 
 The synthetic data generator builds:
 
-* 40 items, 3 DCs and 18 stores,
+* 40 items (ids 1001 to 1040), 3 DCs (901, 902 and 903) and 18 stores (1 to 18, six per DC),
 * 120 days of sales with weekly seasonality,
 * forecasts, safety stock settings, today's inventory and shipments on the way.
+
+The id numbering is set in `data_source.synthetic` (`item_id_start`, `store_id_start`, `dc_id_start`). If you change any generator setting, the test data is rebuilt automatically the next time the tool starts.
 
 It then deliberately plants known problems: negative stock, stockouts, late shipments, overstock, phantom inventory, starving stores next to a full DC, wrong safety stock, forecast bias, demand spikes and projected stockouts. The list of planted problems is saved as an answer key (`planted_anomalies.csv`), and the automated tests check that the agents find them.
 
@@ -235,7 +257,7 @@ With `-i` you get a prompt where you can type questions for the super agent. `st
 
 The web page has two tabs.
 
-* **Chat.** Type a question the way you would ask a planner, for example "Why are stores served by DC-01 out of stock?". The super agent decides which agents to ask (see the routing rules above), and the answer shows which agents answered, how many problems they found at each severity, a short summary, and a table of every finding. Click a row to see the likely cause, the suggested action and the numbers behind it. You can filter the table and download it as a spreadsheet (CSV). The "AI explanations" switch decides whether the AI model writes the explanations or the fixed rule text is used.
+* **Chat.** Type a question the way you would ask a planner, for example "Why are stores served by DC 901 out of stock?". The super agent decides which agents to ask (see the routing rules above), and the answer shows which agents answered, how many problems they found at each severity, a short summary, and a table of every finding. Click a row to see the likely cause, the suggested action and the numbers behind it. You can filter the table and download it as a spreadsheet (CSV). The "AI explanations" switch decides whether the AI model writes the explanations or the fixed rule text is used.
 * **Leadership dashboard.** The same view described in section 8, built from live data. It is kept for 5 minutes, and Refresh rebuilds it straight away.
 
 There is no login, because the page only listens on your own computer (127.0.0.1). If it is ever put on a shared server, it needs a login in front of it first.

@@ -89,6 +89,9 @@ DATE_COLUMNS: dict[TableName, str] = {
     TableName.IN_TRANSIT: "expected_arrival_date",
 }
 
+# id columns are always strings (BigQuery STRING), even when they hold only digits
+ID_COLUMNS = ("item_id", "location_id", "origin_id", "destination_id", "parent_dc_id", "shipment_id")
+
 Filters = dict[str, Iterable[Any]]
 
 
@@ -123,7 +126,7 @@ class DataSource(ABC):
         for col in ("snapshot_date", "date", "ship_date", "expected_arrival_date"):
             if col in df.columns:
                 df[col] = pd.to_datetime(df[col])
-        for col in ("item_id", "location_id", "origin_id", "destination_id", "parent_dc_id"):
+        for col in ID_COLUMNS:
             if col in df.columns:
                 df[col] = df[col].astype("string").astype(object).where(df[col].notna(), None)
         missing = set(SCHEMA[table]) - set(df.columns)

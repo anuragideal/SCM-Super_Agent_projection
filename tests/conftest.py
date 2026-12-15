@@ -76,7 +76,7 @@ class StubChat:
         self.calls.append(("text", messages))
         if self.fail:
             raise RuntimeError("stub LLM failure")
-        ids = sorted(set(re.findall(r"SKU-\d+", json.dumps(messages, default=str))))[:3]
+        ids = sorted(set(re.findall(r"\b10\d\d\b", json.dumps(messages, default=str))))[:3]
         return AIMessage(content="stub answer mentioning " + ", ".join(ids))
 
 

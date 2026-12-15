@@ -23,9 +23,9 @@ def test_source_schema(source):
 
 
 def test_fetch_filters(source):
-    df = source.fetch(TableName.SALES_HISTORY, {"item_id": ["SKU-0001"], "location_id": ["ST-0101"]},
+    df = source.fetch(TableName.SALES_HISTORY, {"item_id": ["1001"], "location_id": ["1"]},
                       date_from=AS_OF.replace(day=1), date_to=AS_OF)
-    assert set(df.item_id) == {"SKU-0001"} and set(df.location_id) == {"ST-0101"}
+    assert set(df.item_id) == {"1001"} and set(df.location_id) == {"1"}
     assert df.date.min() >= pd.Timestamp(AS_OF.replace(day=1))
 
 
@@ -42,14 +42,14 @@ def test_inventory_view_grains(source, config):
 
 def test_dc_id_at_store_level_means_its_stores(source, config):
     v = SupplyChainViews(source, config.metrics)
-    df = v.inventory_position(Level.ITEM_STORE, item_ids=["SKU-0001"], location_ids=["DC-01"])
-    assert len(df) == 6 and all(df.location_id.str.startswith("ST-01"))
+    df = v.inventory_position(Level.ITEM_STORE, item_ids=["1001"], location_ids=["901"])
+    assert len(df) == 6 and sorted(df.location_id, key=int) == [str(i) for i in range(1, 7)]
 
 
 def test_dc_demand_is_sum_of_its_stores(source, config):
     v = SupplyChainViews(source, config.metrics)
-    stores = v.inventory_position(Level.ITEM_STORE, ["SKU-0001"], ["DC-02"])
-    dc = v.inventory_position(Level.ITEM_DC, ["SKU-0001"], ["DC-02"]).iloc[0]
+    stores = v.inventory_position(Level.ITEM_STORE, ["1001"], ["902"])
+    dc = v.inventory_position(Level.ITEM_DC, ["1001"], ["902"]).iloc[0]
     assert abs(stores.avg_daily_demand.sum() - dc.avg_daily_demand) < 0.01
 
 
@@ -63,11 +63,11 @@ def test_safety_stock_and_forecast_views(source, config):
 
 def test_projection_matches_hand_calculation(source, config):
     v = SupplyChainViews(source, config.metrics)
-    p = v.projected_stockouts(Level.ITEM_STORE, ["SKU-0001"], ["ST-0101"], horizon_days=10)
+    p = v.projected_stockouts(Level.ITEM_STORE, ["1001"], ["1"], horizon_days=10)
     row = p.iloc[0]
-    fc = source.fetch(TableName.FORECAST, {"item_id": ["SKU-0001"], "location_id": ["ST-0101"]})
+    fc = source.fetch(TableName.FORECAST, {"item_id": ["1001"], "location_id": ["1"]})
     fc = fc[(fc.date > pd.Timestamp(AS_OF)) & (fc.date <= pd.Timestamp(AS_OF) + pd.Timedelta(days=10))]
-    tr = v.in_transit_detail(["SKU-0001"], ["ST-0101"])
+    tr = v.in_transit_detail(["1001"], ["1"])
     stock = max(row.on_hand - row.allocated, 0)
     out_day = None
     for d, dem in enumerate(fc.sort_values("date").forecast_units, start=1):

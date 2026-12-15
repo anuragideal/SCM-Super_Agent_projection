@@ -17,7 +17,7 @@ async def test_web_chat_dashboard_and_page(config, source):
             info = (await c.get("/api/info")).json()
             assert info["llm_enabled"] is False and "inventory" in info["agents"]
 
-            r = await c.post("/api/ask", json={"question": "Which items are out of stock at DC-01 stores?"})
+            r = await c.post("/api/ask", json={"question": "Which items are out of stock at 901 stores?"})
             assert r.status_code == 200
             body = r.json()
             assert body["anomalies"] and body["summary"] and body["used_llm"] is False

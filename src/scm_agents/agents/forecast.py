@@ -80,12 +80,20 @@ class ForecastAgent(BaseAgent):
         SkillSpec(id="forecast_health", name="Forecast health check",
                   description="Bias, WAPE and demand spikes at item, item_store or item_dc level.",
                   tags=["forecast", "demand", "bias", "accuracy", "spike"],
-                  examples=["Which items are over-forecast?", "Any demand spikes at DC-01 stores?"]),
+                  examples=["Which items are over-forecast?", "Any demand spikes at DC 901 stores?"]),
     ]
     domain_context = (
         "bias_pct = (forecast - actual) / actual over the lookback (positive = over-forecast). wape = sum|f-a| / "
         "sum a. spike_ratio = average daily units over the last 7 days / previous 28 days."
     )
+
+    position_columns = {
+        "next_28d_forecast": ("forecast next 28 days", "num"),
+        "recent_daily_units": ("sold per day (last 7 days)", "num"),
+        "recent_daily_forecast": ("forecast per day (last 7 days)", "num"),
+        "wape": ("forecast error (WAPE)", "pct"),
+        "bias_pct": ("bias", "pct"),
+    }
 
     async def fetch(self, request: AgentRequest, level: Level) -> tuple[pd.DataFrame, dict[str, Any]]:
         df, meta = await self.call_tool_df(

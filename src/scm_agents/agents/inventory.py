@@ -206,7 +206,7 @@ class InventoryAgent(BaseAgent):
         SkillSpec(id="inventory_anomalies", name="Inventory anomaly detection",
                   description="Detect and explain on-hand / in-transit anomalies at item, item_store or item_dc level.",
                   tags=["inventory", "on-hand", "in-transit", "stockout", "overstock"],
-                  examples=["Why is SKU-0012 out of stock at ST-0103?", "Show inventory anomalies at DC level"]),
+                  examples=["Why is item 1012 out of stock at store 3?", "Show inventory anomalies at DC level"]),
     ]
     domain_context = (
         "on_hand = physical units; in_transit_qty = open shipments; overdue = past ETA beyond the grace days; "
@@ -228,6 +228,19 @@ class InventoryAgent(BaseAgent):
         "projected_stockout": ["safety_stock", "forecast"],
         "overstock": ["forecast"],
         "dc_store_imbalance": ["safety_stock"],
+    }
+
+    position_columns = {
+        "on_hand": ("on hand", "num"),
+        "allocated": ("allocated", "num"),
+        "in_transit_qty": ("in transit", "num"),
+        "overdue_in_transit_qty": ("overdue in transit", "num"),
+        "on_order": ("on order", "num"),
+        "safety_stock_units": ("safety stock", "num"),
+        "avg_daily_demand": ("avg daily demand", "num"),
+        "days_of_supply": ("days of supply", "num"),
+        "days_of_supply_incl_transit": ("days of supply incl. in transit", "num"),
+        "projected_stockout_date": ("projected stockout", "text"),
     }
 
     async def fetch(self, request: AgentRequest, level: Level) -> tuple[pd.DataFrame, dict[str, Any]]:

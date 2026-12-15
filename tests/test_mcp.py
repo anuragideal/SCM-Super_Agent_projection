@@ -8,7 +8,7 @@ async def test_gateway_lists_and_calls_tools(config, source):
         tools = await gw.list_tools()
         assert {"get_inventory_position", "get_safety_stock_position", "get_forecast_accuracy",
                 "get_in_transit_shipments"} <= set(tools)
-        out = await gw.call("get_inventory_position", {"level": "item_dc", "item_ids": ["SKU-0001"]})
+        out = await gw.call("get_inventory_position", {"level": "item_dc", "item_ids": ["1001"]})
         assert out["count"] == 3 and out["as_of"] == "2026-12-14"
         overdue = await gw.call("get_in_transit_shipments", {"overdue_only": True})
         assert overdue["count"] > 0

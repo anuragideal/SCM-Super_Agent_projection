@@ -23,6 +23,7 @@ from scm_agents.core.llm import build_chat_model
 from scm_agents.core.models import AgentRequest, AgentResponse, Anomaly, Level, SkillSpec
 
 log = logging.getLogger(__name__)
+_LEVEL_TYPE = {"item_store": "store", "item_dc": "dc"}
 
 
 class AgentTask(BaseModel):
@@ -58,7 +59,9 @@ ANSWER_PROMPT = """You are a supply chain super agent. Specialist agents ran on 
 returned the findings below (rule-detected anomalies with root cause and recommended action).
 Write a concise answer for a supply chain manager: lead with the direct answer, then the most important
 issues grouped by theme (who should do what), then cross-agent connections (for example a stockout that
-is explained by low safety stock or forecast under-bias). Cite item and location ids. Do not invent data."""
+is explained by low safety stock or forecast under-bias). Cite item and location ids. Do not invent data.
+If the question asks for numbers (stock level, forecast, safety stock), answer with the current_position
+figures first. If any requested id is in not_found, say so plainly at the top and don't guess."""
 
 
 class SuperAgent:
@@ -96,16 +99,31 @@ class SuperAgent:
         g.add_edge("synthesize", END)
         return g.compile()
 
+    @staticmethod
+    def _find(patterns: list[str], text: str) -> list[str]:
+        found: list[str] = []
+        for pattern in patterns:
+            for group in re.findall(pattern, text, flags=re.I):
+                group = group if isinstance(group, str) else next((g for g in group if g), "")
+                found += [d for d in re.findall(r"\d+", group) if d not in found]
+        return found
+
+    def extract_ids(self, text: str) -> dict[str, list[str]]:
+        """Item, store and DC ids named in a question, e.g. "item 953 at store 1" -> 953 / 1."""
+        return {"items": self._find(self.ocfg.item_id_patterns, text),
+                "stores": self._find(self.ocfg.store_id_patterns, text),
+                "dcs": self._find(self.ocfg.dc_id_patterns, text)}
+
     def _ids(self, text: str) -> tuple[list[str] | None, list[str] | None]:
-        items = sorted(set(re.findall(self.ocfg.item_id_pattern, text, flags=re.I)))
-        locs = sorted(set(re.findall(self.ocfg.location_id_pattern, text, flags=re.I)))
-        return [i.upper() for i in items] or None, [loc.upper() for loc in locs] or None
+        ids = self.extract_ids(text)
+        return ids["items"] or None, (ids["stores"] + ids["dcs"]) or None
 
     def _default_level(self, text: str, location_ids: list[str] | None) -> Level:
         t = text.lower()
-        if re.search(r"\bstores?\b", t):
+        ids = self.extract_ids(text)
+        if ids["stores"] or re.search(r"\bstores?\b", t):
             return Level.ITEM_STORE
-        if location_ids and all(x.upper().startswith("DC") for x in location_ids):
+        if ids["dcs"]:
             return Level.ITEM_DC
         if re.search(r"\b(dc|dcs|warehouse|distribution center)\b", t):
             return Level.ITEM_DC
@@ -146,6 +164,10 @@ class SuperAgent:
                     [("system", PLAN_PROMPT.format(agents=agents_txt)), ("user", request.question)]
                 )
                 plan = [t for t in result.tasks if t.agent in self.agents]
+                items, locs = self._ids(request.question)
+                for t in plan:  # ids found by the patterns are authoritative
+                    t.item_ids = request.item_ids or items or t.item_ids
+                    t.location_ids = request.location_ids or locs or t.location_ids
                 if plan:
                     if request.level:
                         for t in plan:
@@ -192,7 +214,7 @@ class SuperAgent:
             except Exception as exc:
                 log.warning("LLM synthesis failed: %s", exc)
                 errors.append(f"synthesis llm: {type(exc).__name__}: {exc}")
-        return {"answer": self._template_answer(results), "errors": errors}
+        return {"answer": self._template_answer(results, state["request"].question or ""), "errors": errors}
 
     def _digest(self, results: dict[str, AgentResponse]) -> dict[str, Any]:
         cap = self.ocfg.max_anomalies_in_answer
@@ -201,6 +223,8 @@ class SuperAgent:
                 "level": r.level.value,
                 "records_analyzed": r.records_analyzed,
                 "summary": r.summary,
+                "not_found": r.stats.get("not_found"),
+                "current_position": r.stats.get("positions"),
                 "by_rule": r.counts_by_rule(),
                 "top_anomalies": [
                     {k: v for k, v in a.model_dump(mode="json").items()
@@ -213,12 +237,46 @@ class SuperAgent:
         }
 
     @staticmethod
-    def _template_answer(results: dict[str, AgentResponse]) -> str:
+    def not_found(results: dict[str, AgentResponse]) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for r in results.values():
+            for kind, ids in (r.stats.get("not_found") or {}).items():
+                out[kind] = out.get(kind, []) + [i for i in ids if i not in out.get(kind, [])]
+        return out
+
+    def not_found_sentence(self, missing: dict[str, list[str]], question: str = "") -> str:
+        """'Item 953 and store 1 are not in the data.' Uses the question to tell stores from DCs."""
+        named = self.extract_ids(question)
+        parts = []
+        for kind, ids in (("item", missing.get("items", [])),
+                          ("store", [i for i in missing.get("locations", []) if i in named["stores"]]),
+                          ("DC", [i for i in missing.get("locations", []) if i in named["dcs"]]),
+                          ("location", [i for i in missing.get("locations", [])
+                                        if i not in named["stores"] and i not in named["dcs"]])):
+            if ids:
+                parts.append(f"{kind}{'s' if len(ids) > 1 else ''} {', '.join(ids)}")
+        if not parts:
+            return ""
+        verb = "is" if len(parts) == 1 and sum(len(v) for v in missing.values()) == 1 else "are"
+        text = " and ".join(parts)
+        return f"{text[0].upper()}{text[1:]} {verb} not in the data. Check the number; ids are matched exactly."
+
+    def _template_answer(self, results: dict[str, AgentResponse], question: str = "") -> str:
+        from scm_agents.core.base_agent import BaseAgent
+
         lines = []
+        missing = SuperAgent.not_found(results)
+        if missing:
+            lines.append(self.not_found_sentence(missing, question))
+            if all(r.records_analyzed == 0 for r in results.values()):
+                return "\n".join(lines + ["There is nothing to analyse for this question."])
         for name, r in results.items():
-            lines.append(f"[{name}] {r.summary}")
+            lines.append(f"[{name}] {r.stats.get('base_summary', r.summary)}")
+            if r.stats.get("position_text"):
+                lines.append(r.stats["position_text"])
             for a in r.anomalies[:5]:
-                where = f"{a.item_id} @ {a.location_id}" if a.location_id else str(a.item_id)
+                where = BaseAgent.where({"item_id": a.item_id, "location_id": a.location_id,
+                                         "location_type": a.location_type or _LEVEL_TYPE.get(a.level.value)})
                 lines.append(f"  - {a.severity.value.upper()} {a.rule}: {where} - {a.message} "
                              f"Action: {a.recommended_action}")
         return "\n".join(lines)
@@ -243,11 +301,14 @@ class SuperAgent:
             agent=self.name, request_id=request.request_id, level=levels[0] if levels else Level.ITEM_STORE,
             records_analyzed=sum(r.records_analyzed for r in state.get("results", {}).values()),
             anomalies=anomalies, summary=state.get("answer", ""), errors=state.get("errors", []),
-            stats={"routing": state.get("routing"), "plan": [t.model_dump(mode="json") for t in state.get("plan", [])]},
+            stats={"routing": state.get("routing"), "plan": [t.model_dump(mode="json") for t in state.get("plan", [])],
+                   "not_found": self.not_found(state.get("results", {})),
+                   "positions": {n: {"rows": r.stats["positions"], "columns": r.stats.get("position_columns", [])}
+                                 for n, r in state.get("results", {}).items() if r.stats.get("positions")}},
         )
 
     def skills_spec(self) -> list[SkillSpec]:
         return [SkillSpec(id="supply_chain_qa", name="Supply chain Q&A",
                           description="Answer inventory, safety stock and forecast questions across agents.",
                           tags=["supply chain", "orchestrator"],
-                          examples=["Why are stores served by DC-02 running out of SKU-0007?"])]
+                          examples=["Why are stores served by DC 902 running out of item 1007?"])]

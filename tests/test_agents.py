@@ -43,7 +43,7 @@ async def test_safety_stock_and_forecast_recall(config, source, planted):
 
 async def test_filters_and_peers(config, source):
     resp = await _run(config, source, "inventory",
-                      AgentRequest(level=Level.ITEM_STORE, item_ids=["SKU-0001"], location_ids=["ST-0101", "ST-0102"]))
+                      AgentRequest(level=Level.ITEM_STORE, item_ids=["1001"], location_ids=["1", "2"]))
     assert resp.records_analyzed == 2
     alone = await _run(config, source, "inventory", AgentRequest(level=Level.ITEM_STORE, params={"consult_peers": False}))
     assert alone.stats["peers_consulted"] == []

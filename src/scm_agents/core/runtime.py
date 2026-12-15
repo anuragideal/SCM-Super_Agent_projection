@@ -2,7 +2,7 @@
 from config. This is the only place that knows how the pieces are wired together.
 
     async with AgentRuntime(config) as rt:
-        answer = await rt.super_agent.ask("Why is SKU-0007 out of stock at ST-0102?")
+        answer = await rt.super_agent.ask("Why is item 1007 out of stock at store 2?")
 """
 
 from __future__ import annotations

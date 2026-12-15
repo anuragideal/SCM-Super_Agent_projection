@@ -84,13 +84,22 @@ class SafetyStockAgent(BaseAgent):
         SkillSpec(id="safety_stock_review", name="Safety stock review",
                   description="Compare configured vs recommended safety stock and coverage at item_store or item_dc level.",
                   tags=["safety stock", "service level", "buffer", "reorder point"],
-                  examples=["Which stores have safety stock set too low?", "Is DC-02 safety stock right for SKU-0007?"]),
+                  examples=["Which stores have safety stock set too low?", "Is DC 902 safety stock right for item 1007?"]),
     ]
     domain_context = (
         "recommended_safety_stock = z(service_level) * sqrt(LT * sigma_d^2 + d^2 * sigma_LT^2) using the last 56 "
         "days of demand. ss_ratio_to_recommended < 1 means under-buffered. coverage_vs_ss = (on_hand + in_transit) "
         "/ safety_stock_units."
     )
+
+    position_columns = {
+        "safety_stock_units": ("safety stock", "num"),
+        "recommended_safety_stock": ("recommended", "num"),
+        "service_level": ("service level", "pct"),
+        "lead_time_days": ("lead time days", "num"),
+        "on_hand": ("on hand", "num"),
+        "coverage_vs_ss": ("on hand vs safety stock", "pct"),
+    }
 
     async def fetch(self, request: AgentRequest, level: Level) -> tuple[pd.DataFrame, dict[str, Any]]:
         df, meta = await self.call_tool_df(

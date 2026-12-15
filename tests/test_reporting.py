@@ -14,4 +14,4 @@ async def test_leadership_snapshot_and_html(config, source):
     assert max(sum(a["rule"] == r for a in snap["top_actions"]) for r in {a["rule"] for a in snap["top_actions"]}) <= 3
     summary = executive_summary(snap)
     page = render_leadership_html(snap, summary)
-    assert page.startswith("<!DOCTYPE html>") and "DC scorecard" in page and "DC-01" in page
+    assert page.startswith("<!DOCTYPE html>") and "DC scorecard" in page and "901" in page

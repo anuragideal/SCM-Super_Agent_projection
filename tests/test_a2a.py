@@ -44,5 +44,5 @@ async def test_peers_and_super_agent_over_a2a(config, source):
             assert isinstance(rt.agents["safety_stock"], RemoteA2AAgent)
             inv = await rt.agents["inventory"].run(AgentRequest(level=Level.ITEM_STORE))
             assert {"safety_stock", "forecast"} <= set(inv.stats["peers_consulted"])
-            out = await rt.super_agent.ask("forecast bias for stores of DC-02", reason_with_llm=False)
+            out = await rt.super_agent.ask("forecast bias for stores of DC 902", reason_with_llm=False)
             assert out["plan"][0]["agent"] == "forecast" and out["results"]["forecast"]["records_analyzed"] == 240

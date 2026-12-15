@@ -175,11 +175,17 @@ orchestrator:
   routing: llm                  # llm | keyword | all
   host: 127.0.0.1
   port: 9100
-  item_id_pattern: "SKU-\\d+"           # regex used to pull item ids out of a question
-  location_id_pattern: "(?:ST|DC)-\\d+"  # regex used to pull store / DC ids out of a question
+  # How ids are read from a question ("item 953", "items 1001, 1002 and 1003", "store 1", "DC 901").
+  # Group 1 holds the id(s); every run of digits in it is one id. Ids are number-only strings.
+  item_id_patterns:
+    - '\b(?:items?|skus?|articles?|products?)\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)'
+  store_id_patterns:
+    - '\b(?:stores?|shops?|outlets?)\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)'
+  dc_id_patterns:
+    - '\b(?:dcs?|warehouses?|distribution\s+cent(?:er|re)s?)\s*(?:#|no\.?|number|ids?)?\s*[:=-]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)'
   max_anomalies_in_answer: 40
   keyword_routes:
-    inventory: [inventory, on hand, on-hand, onhand, in transit, in-transit, shipment, stockout, out of stock, overstock, phantom, imbalance]
+    inventory: [inventory, stock level, stock position, how much stock, how many units, units available, available stock, on hand, on-hand, onhand, in transit, in-transit, shipment, stockout, out of stock, overstock, phantom, imbalance]
     safety_stock: [safety stock, safety-stock, service level, buffer, reorder]
     forecast: [forecast, demand, bias, accuracy, spike, mape, wape]
 
@@ -202,9 +208,10 @@ web:                                  # browser UI + chatbot (started by main.py
   open_browser: true                  # open the UI in the default browser on start
   dashboard_cache_seconds: 300        # rebuild the dashboard at most this often (or press Refresh)
   example_questions:
+    - What is the stock level of item 1003 at store 1?
     - Which items are out of stock or about to run out?
-    - Why are stores served by DC-01 out of stock?
+    - Why are stores served by DC 901 out of stock?
     - Which shipments are overdue?
     - Is safety stock too low anywhere?
-    - Which items are over-forecast and overstocked at DC-02?
+    - Which items are over-forecast and overstocked at DC 902?
     - Where is the forecast biased?

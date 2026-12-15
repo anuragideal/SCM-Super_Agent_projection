@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 
 from scm_agents.config import SyntheticConfig
-from scm_agents.data.base import DATE_COLUMNS, DataSource, Filters, TableName
+from scm_agents.data.base import DATE_COLUMNS, ID_COLUMNS, DataSource, Filters, TableName
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +65,7 @@ class SyntheticDataGenerator:
         out.mkdir(parents=True, exist_ok=True)
         for name, df in tables.items():
             df.to_csv(out / f"{name}.csv", index=False)
+        (out / SETTINGS_FILE).write_text(generator_settings(self.cfg), encoding="utf-8")
         log.info("Synthetic data written to %s (%s planted anomalies)", out, len(self.planted))
         return tables
 
@@ -73,8 +74,8 @@ class SyntheticDataGenerator:
         n = self.cfg.n_items
         return pd.DataFrame(
             {
-                "item_id": [f"SKU-{i:04d}" for i in range(1, n + 1)],
-                "item_name": [f"Item {i:04d}" for i in range(1, n + 1)],
+                "item_id": [str(self.cfg.item_id_start + i) for i in range(n)],
+                "item_name": [f"Item {self.cfg.item_id_start + i}" for i in range(n)],
                 "category": self.rng.choice(CATEGORIES, n),
                 "unit_cost": np.round(self.rng.uniform(1.5, 45.0, n), 2),
                 "vendor_lead_time_days": self.rng.integers(7, 22, n),
@@ -83,19 +84,21 @@ class SyntheticDataGenerator:
 
     def _locations(self) -> pd.DataFrame:
         rows = []
+        store_no = self.cfg.store_id_start
         for d in range(1, self.cfg.n_dcs + 1):
-            dc_id = f"DC-{d:02d}"
+            dc_id = str(self.cfg.dc_id_start + d - 1)
             region = REGIONS[(d - 1) % len(REGIONS)]
             rows.append({"location_id": dc_id, "location_type": "dc", "parent_dc_id": None, "region": region})
             for s in range(1, self.cfg.stores_per_dc + 1):
                 rows.append(
                     {
-                        "location_id": f"ST-{d:02d}{s:02d}",
+                        "location_id": str(store_no + s - 1),
                         "location_type": "store",
                         "parent_dc_id": dc_id,
                         "region": region,
                     }
                 )
+            store_no += self.cfg.stores_per_dc
         return pd.DataFrame(rows)
 
     def _base_rates(self, items: pd.DataFrame, stores: pd.DataFrame) -> pd.DataFrame:
@@ -320,7 +323,7 @@ class SyntheticDataGenerator:
             self._record("demand_spike", item, loc, "last 7 days sales multiplied 3-4.5x")
 
         # DC heavy while its stores starve (item x DC level)
-        k = int(round(cfg_rates.get("dc_store_imbalance", 0) * len(t["safety_stock"][t["safety_stock"].location_id.str.startswith("DC")])))
+        k = int(round(cfg_rates.get("dc_store_imbalance", 0) * t["safety_stock"].location_id.isin(t["locations"].query("location_type == 'dc'").location_id).sum()))
         dc_pairs = rates.groupby(["item_id", "parent_dc_id"]).rate.sum().reset_index()
         dc_pairs = dc_pairs[dc_pairs.rate >= 3].sample(frac=1.0, random_state=self.cfg.seed + 1).head(k)
         for r in dc_pairs.itertuples():
@@ -340,6 +343,16 @@ class SyntheticDataGenerator:
         self.planted.append({"rule": rule, "item_id": item, "location_id": loc, "note": note})
 
 
+SETTINGS_FILE = "_generator_settings.json"
+
+
+def generator_settings(cfg: SyntheticConfig) -> str:
+    """The settings the CSVs were built from; when they change (e.g. a new id format) the data is rebuilt."""
+    import json
+
+    return json.dumps(cfg.model_dump(mode="json", exclude={"path", "regenerate"}), sort_keys=True)
+
+
 class SyntheticDataSource(DataSource):
     """Reads the CSVs produced by :class:`SyntheticDataGenerator` (generating them on first use)."""
 
@@ -349,16 +362,23 @@ class SyntheticDataSource(DataSource):
         self.cfg = cfg
         self.path = Path(cfg.path)
         self._tables: dict[str, pd.DataFrame] = {}
-        if cfg.regenerate or not (self.path / "items.csv").exists():
+        if cfg.regenerate or not (self.path / "items.csv").exists() or self._settings_changed():
             SyntheticDataGenerator(cfg).write(self.path)
         self._load()
 
+    def _settings_changed(self) -> bool:
+        f = self.path / SETTINGS_FILE
+        changed = not f.exists() or f.read_text(encoding="utf-8") != generator_settings(self.cfg)
+        if changed:
+            log.info("synthetic data settings changed (or unknown); rebuilding %s", self.path)
+        return changed
+
     def _load(self) -> None:
         for table in TableName:
-            df = pd.read_csv(self.path / f"{table.value}.csv")
+            df = pd.read_csv(self.path / f"{table.value}.csv", dtype={c: str for c in ID_COLUMNS})
             self._tables[table.value] = self.normalise(table, df)
         key = self.path / f"{ANSWER_KEY}.csv"
-        self._tables[ANSWER_KEY] = pd.read_csv(key) if key.exists() and key.stat().st_size > 1 else pd.DataFrame()
+        self._tables[ANSWER_KEY] = pd.read_csv(key, dtype={c: str for c in ID_COLUMNS}) if key.exists() and key.stat().st_size > 1 else pd.DataFrame()
 
     def planted_anomalies(self) -> pd.DataFrame:
         return self._tables[ANSWER_KEY].copy()
