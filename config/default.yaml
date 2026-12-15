@@ -182,3 +182,15 @@ orchestrator:
     inventory: [inventory, on hand, on-hand, onhand, in transit, in-transit, shipment, stockout, out of stock, overstock, phantom, imbalance]
     safety_stock: [safety stock, safety-stock, service level, buffer, reorder]
     forecast: [forecast, demand, bias, accuracy, spike, mape, wape]
+
+# --- main.py launcher: runs every service as its own process and restarts it if it stops ----
+supervisor:
+  log_dir: logs                       # one log file per service
+  health_check_interval_seconds: 5    # how often each service is checked
+  health_check_timeout_seconds: 3
+  startup_timeout_seconds: 60         # time a service gets to come up before checks count
+  failure_threshold: 3                # failed checks in a row before a running service is restarted
+  restart_backoff_initial_seconds: 1  # wait before the first restart, doubled each time
+  restart_backoff_max_seconds: 60
+  max_restarts: 10                    # more restarts than this ...
+  restart_window_seconds: 300         # ... within this window marks the service FAILED (left stopped)

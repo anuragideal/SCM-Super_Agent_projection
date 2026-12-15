@@ -6,7 +6,8 @@
     scm-agents leadership-report                  # leadership dashboard -> reports/leadership.html
     scm-agents serve-mcp --transport http         # MCP data server
     scm-agents serve-agent inventory              # one agent as an A2A server
-    scm-agents serve-all                          # all agents + super agent as A2A servers
+    scm-agents serve-all                          # all agents + super agent as A2A servers (one process)
+    scm-agents launch -i                          # every service in its own process, auto-restarted
 """
 
 from __future__ import annotations
@@ -183,6 +184,18 @@ async def _serve_agent(args) -> None:
         await _serve([(args.agent, build_a2a_app(rt.agents[args.agent], url), acfg.host, port)])
 
 
+async def _serve_super(args) -> None:
+    """The super agent alone, reaching every specialist over A2A at its configured url."""
+    from scm_agents.a2a_layer.client import RemoteA2AAgent
+    from scm_agents.a2a_layer.server import build_a2a_app
+    from scm_agents.orchestrator.super_agent import SuperAgent
+
+    cfg = _config(args)
+    remote = {n: RemoteA2AAgent(n, a.url or f"http://{a.host}:{a.port}") for n, a in cfg.enabled_agents().items()}
+    o = cfg.orchestrator
+    await _serve([("super_agent", build_a2a_app(SuperAgent(cfg, remote), f"http://{o.host}:{o.port}"), o.host, o.port)])
+
+
 async def _serve_all(args) -> None:
     """Every agent as its own A2A server; agents reach each other and the super agent reaches them over A2A."""
     from scm_agents.a2a_layer.client import RemoteA2AAgent
@@ -266,12 +279,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int)
     p.set_defaults(func=lambda a: asyncio.run(_serve_agent(a)))
 
+    p = sub.add_parser("serve-super", parents=[common], help="serve the super agent over A2A")
+    p.set_defaults(func=lambda a: asyncio.run(_serve_super(a)))
+
+    p = sub.add_parser("launch", help="start everything with auto-restart (same as python main.py)",
+                       add_help=False)
+    p.set_defaults(func=None)
+
     p = sub.add_parser("serve-all", parents=[common], help="serve all agents + super agent over A2A")
     p.set_defaults(func=lambda a: asyncio.run(_serve_all(a)))
     return ap
 
 
 def main(argv: list[str] | None = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "launch":  # supervisor has its own options
+        from scm_agents.supervisor import main as launch
+
+        return launch(argv[1:])
     args = build_parser().parse_args(argv)
     args.func(args)
 

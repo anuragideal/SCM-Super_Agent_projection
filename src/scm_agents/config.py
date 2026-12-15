@@ -118,6 +118,18 @@ class OrchestratorConfig(BaseModel):
     max_anomalies_in_answer: int = 40
 
 
+class SupervisorConfig(BaseModel):
+    log_dir: str = "logs"
+    health_check_interval_seconds: float = 5
+    health_check_timeout_seconds: float = 3
+    startup_timeout_seconds: float = 60
+    failure_threshold: int = 3
+    restart_backoff_initial_seconds: float = 1
+    restart_backoff_max_seconds: float = 60
+    max_restarts: int = 10
+    restart_window_seconds: float = 300
+
+
 class AppConfig(BaseModel):
     app: AppSettings = Field(default_factory=AppSettings)
     llm: LLMConfig = Field(default_factory=LLMConfig)
@@ -126,6 +138,7 @@ class AppConfig(BaseModel):
     mcp: MCPConfig = Field(default_factory=MCPConfig)
     agents: dict[str, AgentConfig] = Field(default_factory=dict)
     orchestrator: OrchestratorConfig = Field(default_factory=OrchestratorConfig)
+    supervisor: SupervisorConfig = Field(default_factory=SupervisorConfig)
 
     def enabled_agents(self) -> dict[str, AgentConfig]:
         return {name: cfg for name, cfg in self.agents.items() if cfg.enabled}

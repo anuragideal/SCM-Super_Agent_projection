@@ -14,7 +14,7 @@ import json
 import logging
 import os
 from abc import ABC, abstractmethod
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from mcp import ClientSession
@@ -80,11 +80,9 @@ class MCPToolGateway(ToolGateway):
             self._session = await self._stack.enter_async_context(ClientSession(read, write))
             await self._session.initialize()
         elif transport == "http":
-            from mcp.client.streamable_http import streamable_http_client
-
-            read, write, _ = await self._stack.enter_async_context(streamable_http_client(self.cfg.http_url))
-            self._session = await self._stack.enter_async_context(ClientSession(read, write))
-            await self._session.initialize()
+            # No long-lived session: each call opens its own (see _http_session), so an agent
+            # keeps working when the MCP server is restarted by the supervisor.
+            pass
         else:
             raise ValueError(f"Unknown MCP transport {transport}")
         log.debug("MCP gateway connected via %s", transport)
@@ -100,14 +98,29 @@ class MCPToolGateway(ToolGateway):
             raise ToolError("Gateway is not connected; use 'async with gateway:'")
         return self._session
 
+    @asynccontextmanager
+    async def _session_for_call(self):
+        """Yield a session: the persistent one, or a fresh one per call for http."""
+        if self.cfg.transport != "http":
+            async with self._lock:
+                yield self._require()
+            return
+        from mcp.client.streamable_http import streamable_http_client
+
+        async with streamable_http_client(self.cfg.http_url) as (read, write, _):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                yield session
+
     async def list_tools(self) -> list[str]:
-        result = await self._require().list_tools()
+        async with self._session_for_call() as session:
+            result = await session.list_tools()
         return [t.name for t in result.tools]
 
     async def call(self, tool: str, arguments: dict[str, Any] | None = None) -> Any:
         args = {k: v for k, v in (arguments or {}).items() if v is not None}
-        async with self._lock:
-            result = await self._require().call_tool(tool, args)
+        async with self._session_for_call() as session:
+            result = await session.call_tool(tool, args)
         text = "".join(getattr(c, "text", "") for c in result.content)
         if result.isError:
             raise ToolError(f"{tool} failed: {text}")

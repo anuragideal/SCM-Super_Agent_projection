@@ -211,3 +211,22 @@ The synthetic data generator builds:
 * forecasts, safety stock settings, today's inventory and shipments on the way.
 
 It then deliberately plants known problems: negative stock, stockouts, late shipments, overstock, phantom inventory, starving stores next to a full DC, wrong safety stock, forecast bias, demand spikes and projected stockouts. The list of planted problems is saved as an answer key (`planted_anomalies.csv`), and the automated tests check that the agents find them.
+
+---
+
+## 10. Starting it all with one command
+
+`python main.py` starts a small "supervisor" program. It does this:
+
+1. Builds the test data once (when using synthetic data).
+2. Starts the data server (MCP) and waits until it answers.
+3. Starts the Inventory, Safety Stock and Forecast agents, each in its own process, and waits until each one answers.
+4. Starts the super agent, which sends questions to the right agents.
+5. Every 5 seconds it checks that each service still answers.
+
+If a service crashes, it is started again after 1 second. If it crashes again, the wait doubles (2, 4, 8 seconds, up to 60). A service that is running but stops answering 3 checks in a row is also restarted. If one service needs more than 10 restarts in 5 minutes, something is badly wrong, so it is left stopped and shown as FAILED instead of restarting forever.
+
+The agents fetch data from the data server with a fresh connection for every request, so restarting the data server doesn't break the agents.
+
+With `-i` you get a prompt where you can type questions for the super agent. `status` shows every service, `logs NAME` shows the end of a service's log, and `quit` (or Ctrl+C) stops everything. All of these numbers are in the `supervisor` section of `config/default.yaml`.
+

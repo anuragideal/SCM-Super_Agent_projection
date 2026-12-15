@@ -44,6 +44,23 @@ In short: LangChain gives us provider-agnostic models and structured output; Lan
 
 ## Quick start
 
+### One command: start everything, auto-restart on crash
+
+```bash
+pip install -e ".[dev,bigquery]"
+python main.py -i              # MCP server + 3 agents + super agent, then a question prompt
+python main.py -i --no-llm     # same, rule-based explanations (no API key)
+python main.py                 # services only; the super agent listens on http://127.0.0.1:9100
+```
+
+`main.py` runs a supervisor. It starts each service as its own process, waits until it answers a
+health check, and restarts it if it crashes or stops answering (backoff 1s, 2s, 4s ... up to 60s;
+a service that needs more than 10 restarts in 5 minutes is left stopped and marked FAILED).
+At the `scm>` prompt type a question, or `status`, `logs inventory`, `quit`. Logs go to `logs/<service>.log`.
+Ctrl+C stops everything cleanly. Tune it in the `supervisor` section of `config/default.yaml`.
+
+### Individual commands
+
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,bigquery]"
@@ -63,7 +80,7 @@ scm-agents ask "Which items are over-forecast and overstocked at DC-02?"
 
 scm-agents leadership-report                  # leadership dashboard -> reports/leadership.html
 
-pytest                                        # 39 tests, no network or API key needed
+pytest                                        # 41 tests, no network or API key needed
 ```
 
 ### Run every agent as its own A2A service
@@ -168,6 +185,7 @@ It automatically gets MCP tools, LLM reasoning, peer consultation, an A2A server
 ## Project layout
 
 ```
+main.py                      one-command launcher (runs the supervisor)
 config/default.yaml          all parameters
 config/a2a.yaml              overlay: agents as remote A2A services, MCP over HTTP
 src/scm_agents/
@@ -183,8 +201,9 @@ src/scm_agents/
   agents/                    inventory, safety_stock, forecast (+ their rules)
   orchestrator/              SuperAgent (plan, dispatch, synthesize)
   reporting/                 leadership snapshot (KPIs, DC scorecard, outlook, top actions) + HTML dashboard
+  supervisor.py              starts every service, health checks, auto-restart with backoff
   cli.py                     scm-agents command
-tests/                       39 tests: data, rules, recall vs planted anomalies, MCP, A2A, orchestrator, plug-ins
+tests/                       41 tests: data, rules, recall vs planted anomalies, MCP, A2A, orchestrator, plug-ins, supervisor
 ```
 
 ## Synthetic data
