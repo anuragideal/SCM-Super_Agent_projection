@@ -1,6 +1,6 @@
 # Open-weight model served locally through an OpenAI-compatible API (Ollama, LM Studio, vLLM, llama.cpp).
 #
-#   ollama pull gpt-oss:20b            # or qwen3.8:27b, see docs/how-it-works.md section 7
+#   ollama pull gpt-oss:20b            # or granite4.1:8b / gemma4 (US-developed alternatives)
 #   pip install -e ".[openai]"
 #   python main.py --config config/local-llm.yaml
 #

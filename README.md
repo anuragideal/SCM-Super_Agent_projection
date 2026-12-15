@@ -145,7 +145,7 @@ Models are created with LangChain's `init_chat_model`, so any supported provider
 ollama pull gpt-oss:20b
 pip install -e ".[openai]"
 python main.py --config config/local-llm.yaml
-python main.py --config config/local-llm.yaml --set llm.model=qwen3.8:27b   # another model
+python main.py --config config/local-llm.yaml --set llm.model=granite4.1:8b   # another model (name as `ollama list` shows it)
 ``` If the LLM is disabled or a call fails, agents fall back to the rule's own explanation and report the error in `errors`.
 
 ### Switching to BigQuery
