@@ -24,7 +24,8 @@ def build_chat_model(cfg: LLMConfig) -> Any:
     """Create a LangChain chat model from config."""
     from langchain.chat_models import init_chat_model
 
-    kwargs: dict[str, Any] = {"max_tokens": cfg.max_tokens, "timeout": cfg.timeout_seconds, **cfg.extra}
+    kwargs: dict[str, Any] = {"max_tokens": cfg.max_tokens, "timeout": cfg.timeout_seconds,
+                              **cfg.provider_extra.get(cfg.provider, {}), **cfg.extra}
     if cfg.provider == "openai" and cfg.effort:
         kwargs.setdefault("effort", cfg.effort)
     return init_chat_model(cfg.model, model_provider=cfg.provider, **kwargs)

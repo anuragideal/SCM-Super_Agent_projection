@@ -35,3 +35,19 @@ async def test_agent_with_llm_and_peer_context(config, source):
     assert reasoned and reasoned[0].root_cause.startswith("stub cause")
     prompt = chat.calls[0][1][-1][1]
     assert "peer_agent_findings" in prompt  # A2A/peer context reached the LLM
+
+
+def test_provider_extra_only_applies_to_its_provider():
+    from pathlib import Path
+
+    from scm_agents.config import load_config
+    from scm_agents.core.llm import build_chat_model
+
+    local = load_config(str(Path(__file__).parents[1] / "config" / "local-llm.yaml"))
+    model = build_chat_model(local.llm)
+    assert type(model).__name__ == "ChatOpenAI"
+    assert str(model.openai_api_base).startswith("http://localhost:11434")
+    assert "betas" not in model.model_kwargs and "fallbacks" not in model.model_kwargs
+
+    default = load_config()
+    assert default.llm.provider_extra["openai"]["betas"] == ["server-side-fallback-2026-07-01"]

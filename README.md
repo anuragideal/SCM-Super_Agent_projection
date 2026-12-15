@@ -137,7 +137,16 @@ Key sections: `llm` (provider, model, effort, batching), `data_source` (syntheti
 
 ### LLM
 
-Models are created with LangChain's `init_chat_model`, so any supported provider works (`openai`, `openai`, `azure_openai`, `google_vertexai`, `bedrock_converse`, ...). The default is the LLM provider `gpt-oss:20b` with structured output (`json_schema`) and the provider's server-side refusal fallback enabled through `llm.extra`; set `llm.extra: {}` when you switch providers. If the LLM is disabled or a call fails, agents fall back to the rule's own explanation and report the error in `errors`.
+Models are created with LangChain's `init_chat_model`, so any supported provider works (`openai`, `openai`, `azure_openai`, `google_vertexai`, `bedrock_converse`, ...). The default is the LLM provider `gpt-oss:20b` with structured output (`json_schema`) and the provider's server-side refusal fallback, set under `llm.provider_extra.openai` so it only applies when the provider is the LLM provider.
+
+**Open-weight models, on your own machine:** `config/local-llm.yaml` points the agents at any OpenAI-compatible local server (Ollama, LM Studio, vLLM, llama.cpp):
+
+```bash
+ollama pull gpt-oss:20b
+pip install -e ".[openai]"
+python main.py --config config/local-llm.yaml
+python main.py --config config/local-llm.yaml --set llm.model=qwen3.8:27b   # another model
+``` If the LLM is disabled or a call fails, agents fall back to the rule's own explanation and report the error in `errors`.
 
 ### Switching to BigQuery
 

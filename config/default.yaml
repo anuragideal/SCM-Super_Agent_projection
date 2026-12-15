@@ -24,11 +24,12 @@ llm:
   max_anomalies_per_call: 25    # batch size sent to the LLM
   max_anomalies_to_reason: 50   # top-N anomalies (by severity) that get LLM reasoning per run
   timeout_seconds: 300
-  # Passed straight to the chat model constructor. The default enables the provider's server-side
-  # refusal fallback (retries a declined request on a fallback model). Set `extra: {}` for other providers.
-  extra:
-    betas: [server-side-fallback-2026-07-01]
-    model_kwargs: {fallbacks: default}
+  extra: {}                     # passed straight to the chat model constructor (any provider)
+  provider_extra:               # added only when that provider is selected
+    openai:                  # server-side refusal fallback: retries a declined request on a fallback model
+      betas: [server-side-fallback-2026-07-01]
+      model_kwargs: {fallbacks: default}
+    # openai: {base_url: http://localhost:11434/v1, api_key: ollama}   # e.g. an OpenAI-compatible local server
 
 # --- Where data comes from -----------------------------------------------------
 data_source:

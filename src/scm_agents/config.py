@@ -41,6 +41,9 @@ class LLMConfig(BaseModel):
     max_anomalies_to_reason: int = 50
     timeout_seconds: float = 300
     extra: dict[str, Any] = Field(default_factory=dict)
+    # settings that only apply to one provider, e.g. {"openai": {"betas": [...]}}; used only when
+    # that provider is selected, so switching provider never leaks another vendor's options
+    provider_extra: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class SyntheticConfig(BaseModel):
