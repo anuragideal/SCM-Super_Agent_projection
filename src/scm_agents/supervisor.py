@@ -26,12 +26,14 @@ import asyncio
 import logging
 import os
 import signal
+import socket
 import sys
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -93,7 +95,7 @@ class Supervisor:
             svc.log_file = open(self.log_dir / f"{svc.name}.log", "ab", buffering=0)
         svc.log_file.write(f"\n===== start {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n".encode())
         src = str(Path(__file__).resolve().parents[1])  # make scm_agents importable even if not pip-installed
-        env = {**os.environ, "PYTHONUNBUFFERED": "1",
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8",
                "PYTHONPATH": os.pathsep.join(p for p in (src, os.environ.get("PYTHONPATH")) if p)}
         svc.proc = await asyncio.create_subprocess_exec(
             self.python, "-m", "scm_agents.cli", *svc.args,
@@ -103,6 +105,26 @@ class Supervisor:
         svc.started_at = time.monotonic()
         svc.consecutive_failures = 0
         log.info("started %-13s pid=%s", svc.name, svc.proc.pid)
+
+    def ports_in_use(self) -> list[tuple[str, str]]:
+        """Services whose port already has something listening (often an earlier run still going)."""
+        busy = []
+        for svc in self.services:
+            u = urlparse(svc.health_url)
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.5)
+                if sock.connect_ex((u.hostname, u.port)) == 0:
+                    busy.append((svc.name, f"{u.hostname}:{u.port}"))
+        return busy
+
+    def last_log_lines(self, svc: Service, n: int = 6) -> list[str]:
+        """The last ``n`` lines the service wrote since its latest start (usually the error)."""
+        path = self.log_dir / f"{svc.name}.log"
+        if not path.exists():
+            return []
+        text = path.read_text(encoding="utf-8", errors="replace").split("===== start")[-1]
+        lines = [l.rstrip() for l in text.splitlines()[1:] if l.strip()]
+        return lines[-n:]
 
     async def _stop(self, svc: Service, timeout: float = 10) -> None:
         proc = svc.proc
@@ -183,6 +205,10 @@ class Supervisor:
                     continue
                 if svc.proc is None or svc.proc.returncode is not None:
                     code = svc.proc.returncode if svc.proc else None
+                    tail = self.last_log_lines(svc)
+                    if tail:
+                        log.warning("%s exited (code %s). Last lines of %s:\n    %s", svc.name, code,
+                                    self.log_dir / f"{svc.name}.log", "\n    ".join(tail))
                     asyncio.create_task(self._restart(svc, f"exited (code {code})"))
                     continue
                 if await self.healthy(svc):
@@ -299,6 +325,14 @@ async def run(argv: list[str] | None = None) -> None:
             loop.add_signal_handler(sig, sup.request_stop)
         except (NotImplementedError, RuntimeError):  # Windows: Ctrl+C arrives as KeyboardInterrupt
             pass
+
+    busy = sup.ports_in_use()
+    if busy:
+        log.error("These ports are already in use, probably by an earlier run that is still going:\n    %s\n"
+                  "Stop it first (close that terminal or press Ctrl+C there), or change the ports with --set, "
+                  "e.g. --set mcp.port=8200", "\n    ".join(f"{n:13s} {hp}" for n, hp in busy))
+        await sup._http.aclose()
+        raise SystemExit(1)
 
     try:
         await sup.start()
