@@ -10,11 +10,16 @@ llm:
   model: gpt-oss:20b
   effort: null                      # provider-specific setting
   structured_output_method: json_schema   # try function_calling if your server rejects json_schema
-  max_anomalies_per_call: 10        # smaller batches suit smaller models
-  max_anomalies_to_reason: 30
+  # Speed: a laptop runs one request at a time, so keep the number of model calls small.
+  max_anomalies_per_call: 10        # one call per agent ...
+  max_anomalies_to_reason: 10       # ... explaining the 10 most severe problems; the rest keep the rule text
   timeout_seconds: 600              # local models are slower
-  max_tokens: 8000
+  max_tokens: 3000
   provider_extra:
     openai:
       base_url: http://localhost:11434/v1   # Ollama; LM Studio 1234/v1; vLLM 8000/v1
       api_key: local                         # any non-empty value; local servers ignore it
+      reasoning_effort: low                  # gpt-oss thinks less before answering (much faster)
+
+orchestrator:
+  routing: keyword                  # pick agents by keywords instead of an extra model call
