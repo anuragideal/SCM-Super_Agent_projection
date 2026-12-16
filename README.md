@@ -89,7 +89,7 @@ scm-agents ask "Which items are over-forecast and overstocked at DC 902?"
 
 scm-agents leadership-report                  # leadership dashboard -> reports/leadership.html
 
-pytest                                        # 46 tests, no network or API key needed
+pytest                                        # 48 tests, no network or API key needed
 ```
 
 ### Run every agent as its own A2A service
@@ -222,11 +222,13 @@ src/scm_agents/
   web/                       browser UI: chat API (to the super agent over A2A), dashboard, status page
   supervisor.py              starts every service, health checks, auto-restart with backoff
   cli.py                     scm-agents command
-tests/                       46 tests: data, rules, recall vs planted anomalies, MCP, A2A, orchestrator, plug-ins, supervisor, web UI
+tests/                       48 tests: data, rules, recall vs injected problems, MCP, A2A, orchestrator, plug-ins, supervisor, web UI
 ```
 
 ## Synthetic data
 
-`scm-agents generate-data` builds items, stores, DCs, 120 days of sales, forecasts, safety stock policy, inventory snapshot and in-transit shipments, then **plants known anomalies** and writes the answer key to `planted_anomalies.csv`. The tests check that agents find them (for example ≥ 80% recall for stockouts, negative on-hand and overdue shipments). Sizes, seed, date and anomaly rates are under `data_source.synthetic`. Ids are number-only strings like BigQuery's: items `1001`-`1040`, stores `1`-`18`, DCs `901`-`903`. The data is rebuilt automatically when those settings change.
+`scm-agents generate-data` builds items, stores, DCs, 120 days of sales, forecasts, safety stock policy, inventory snapshot and in-transit shipments, and injects problems at the rates in `anomaly_rates` so every rule has something to find. Only the business tables are written; the list of injected problems stays in memory for the automated tests (for example ≥ 80% recall for stockouts, negative on-hand and overdue shipments).
+
+**Your own test data:** put `items.csv`, `locations.csv`, `sales_history.csv`, `forecast.csv`, `inventory_snapshot.csv`, `in_transit.csv` and `safety_stock.csv` (same columns as the generated files) in a folder and run `python main.py --set data_source.type=csv --set data_source.csv.path=<folder>`. The folder is read as-is and never overwritten. Sizes, seed, date and anomaly rates are under `data_source.synthetic`. Ids are number-only strings like BigQuery's: items `1001`-`1040`, stores `1`-`18`, DCs `901`-`903`. The data is rebuilt automatically when those settings change.
 
 Questions name ids in plain words ("stock level of item 1003 at store 1", "stores served by DC 901"); the patterns are `orchestrator.item_id_patterns`, `store_id_patterns` and `dc_id_patterns`. Unknown ids are reported ("Item 953 is not in the data") instead of falling back to a full scan, and questions about specific item-locations also return their current position (on hand, in transit, days of supply, ...).

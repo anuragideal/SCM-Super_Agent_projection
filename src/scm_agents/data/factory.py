@@ -13,6 +13,10 @@ def create_data_source(config: AppConfig) -> DataSource:
         from scm_agents.data.synthetic import SyntheticDataSource
 
         return SyntheticDataSource(config.data_source.synthetic)
+    if kind == "csv":
+        from scm_agents.data.synthetic import CsvDataSource
+
+        return CsvDataSource(config.data_source.csv.path)
     if kind == "bigquery":
         from scm_agents.data.bigquery import BigQueryDataSource
 

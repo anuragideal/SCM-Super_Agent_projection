@@ -313,6 +313,14 @@ async def run(argv: list[str] | None = None) -> None:
     for noisy in ("httpx", "mcp", "a2a"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
+    if cfg.data_source.type == "csv":  # check the folder up front so a bad path is one clear error
+        from scm_agents.data.synthetic import CsvDataSource
+
+        try:
+            CsvDataSource(cfg.data_source.csv.path)
+        except FileNotFoundError as exc:
+            log.error("Test data folder problem: %s", exc)
+            raise SystemExit(1)
     if cfg.data_source.type == "synthetic":  # build test data once up front, not in every child
         from scm_agents.data.synthetic import SyntheticDataSource
 

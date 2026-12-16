@@ -234,7 +234,15 @@ The synthetic data generator builds:
 
 The id numbering is set in `data_source.synthetic` (`item_id_start`, `store_id_start`, `dc_id_start`). If you change any generator setting, the test data is rebuilt automatically the next time the tool starts.
 
-It then deliberately plants known problems: negative stock, stockouts, late shipments, overstock, phantom inventory, starving stores next to a full DC, wrong safety stock, forecast bias, demand spikes and projected stockouts. The list of planted problems is saved as an answer key (`planted_anomalies.csv`), and the automated tests check that the agents find them.
+So that every rule has something to find, it also injects problems into the data: negative stock, stockouts, late shipments, overstock, phantom inventory, starving stores next to a full DC, wrong safety stock, forecast bias, demand spikes and projected stockouts. How often is set in `anomaly_rates`, and 0 turns a kind off. Only the business tables are saved. The list of what was injected is kept in memory for the automated tests and is not written to the data folder, so the agents work only from the data, exactly as they will with BigQuery.
+
+**Using your own test data.** If you prepare a test set where you already know the problems and when they happen, save it as the seven CSV files (`items`, `locations`, `sales_history`, `forecast`, `inventory_snapshot`, `in_transit`, `safety_stock`) with the same columns, in one folder, and start with:
+
+```
+python main.py --set data_source.type=csv --set data_source.csv.path=data/my_test
+```
+
+The tool reads that folder as it is and never changes or regenerates it. Then compare what the agents report with the problems you planned.
 
 ---
 

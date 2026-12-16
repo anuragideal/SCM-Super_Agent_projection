@@ -1,8 +1,10 @@
-"""Synthetic supply chain data with deliberately planted anomalies.
+"""Synthetic supply chain data, and a plain CSV data source.
 
-The generator writes one CSV per logical table plus ``planted_anomalies.csv`` (the answer
-key), so detection rules and the LLM reasoning can be tested against known ground truth
-before switching the data source to BigQuery.
+``SyntheticDataGenerator`` writes one CSV per logical table. To exercise every rule it injects
+problems (negative stock, late shipments, ...) at the rates in ``anomaly_rates``; the list of what
+it injected stays in memory (``generator.planted``) for the automated tests and is never written
+to the data folder. ``CsvDataSource`` reads a folder of the same CSVs, for example a test set you
+prepared yourself.
 """
 
 from __future__ import annotations
@@ -56,8 +58,11 @@ class SyntheticDataGenerator:
             "in_transit": transit,
         }
         self._plant_anomalies(tables, rates)
-        tables[ANSWER_KEY] = pd.DataFrame(self.planted)
         return tables
+
+    def planted_anomalies(self) -> pd.DataFrame:
+        """What was injected by the last ``generate()`` (for tests; not written to disk)."""
+        return pd.DataFrame(self.planted, columns=["rule", "item_id", "location_id", "note"])
 
     def write(self, path: str | Path) -> dict[str, pd.DataFrame]:
         tables = self.generate()
@@ -65,6 +70,7 @@ class SyntheticDataGenerator:
         out.mkdir(parents=True, exist_ok=True)
         for name, df in tables.items():
             df.to_csv(out / f"{name}.csv", index=False)
+        (out / f"{ANSWER_KEY}.csv").unlink(missing_ok=True)  # older versions wrote an answer key here
         (out / SETTINGS_FILE).write_text(generator_settings(self.cfg), encoding="utf-8")
         log.info("Synthetic data written to %s (%s planted anomalies)", out, len(self.planted))
         return tables
@@ -353,35 +359,23 @@ def generator_settings(cfg: SyntheticConfig) -> str:
     return json.dumps(cfg.model_dump(mode="json", exclude={"path", "regenerate"}), sort_keys=True)
 
 
-class SyntheticDataSource(DataSource):
-    """Reads the CSVs produced by :class:`SyntheticDataGenerator` (generating them on first use)."""
+class CsvDataSource(DataSource):
+    """Reads one CSV per table from a folder (items.csv, locations.csv, sales_history.csv, ...)."""
 
-    name = "synthetic"
+    name = "csv"
 
-    def __init__(self, cfg: SyntheticConfig):
-        self.cfg = cfg
-        self.path = Path(cfg.path)
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
         self._tables: dict[str, pd.DataFrame] = {}
-        if cfg.regenerate or not (self.path / "items.csv").exists() or self._settings_changed():
-            SyntheticDataGenerator(cfg).write(self.path)
+        missing = [t.value for t in TableName if not (self.path / f"{t.value}.csv").exists()]
+        if missing:
+            raise FileNotFoundError(f"{self.path}: missing {', '.join(m + '.csv' for m in missing)}")
         self._load()
-
-    def _settings_changed(self) -> bool:
-        f = self.path / SETTINGS_FILE
-        changed = not f.exists() or f.read_text(encoding="utf-8") != generator_settings(self.cfg)
-        if changed:
-            log.info("synthetic data settings changed (or unknown); rebuilding %s", self.path)
-        return changed
 
     def _load(self) -> None:
         for table in TableName:
             df = pd.read_csv(self.path / f"{table.value}.csv", dtype={c: str for c in ID_COLUMNS})
             self._tables[table.value] = self.normalise(table, df)
-        key = self.path / f"{ANSWER_KEY}.csv"
-        self._tables[ANSWER_KEY] = pd.read_csv(key, dtype={c: str for c in ID_COLUMNS}) if key.exists() and key.stat().st_size > 1 else pd.DataFrame()
-
-    def planted_anomalies(self) -> pd.DataFrame:
-        return self._tables[ANSWER_KEY].copy()
 
     def as_of_date(self) -> date:
         return self._tables["inventory_snapshot"].snapshot_date.max().date()
@@ -400,3 +394,26 @@ class SyntheticDataSource(DataSource):
         if date_col and date_to is not None:
             mask &= df[date_col] <= pd.Timestamp(date_to)
         return df[mask].copy()
+
+
+class SyntheticDataSource(CsvDataSource):
+    """Generated test data: built on first use (and when generator settings change), then read as CSV."""
+
+    name = "synthetic"
+
+    def __init__(self, cfg: SyntheticConfig):
+        self.cfg = cfg
+        path = Path(cfg.path)
+        if cfg.regenerate or not (path / "items.csv").exists() or self._settings_changed(path):
+            SyntheticDataGenerator(cfg).write(path)
+        (path / f"{ANSWER_KEY}.csv").unlink(missing_ok=True)
+        super().__init__(path)
+
+    def _settings_changed(self, path: Path) -> bool:
+        """True when the folder was generated with different settings. A folder without our settings
+        file is someone's own data and is never overwritten."""
+        f = path / SETTINGS_FILE
+        changed = f.exists() and f.read_text(encoding="utf-8") != generator_settings(self.cfg)
+        if changed:
+            log.info("synthetic data settings changed; rebuilding %s", path)
+        return changed

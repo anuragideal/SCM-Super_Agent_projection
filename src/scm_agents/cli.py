@@ -92,7 +92,7 @@ def cmd_generate(args) -> None:
     tables = SyntheticDataGenerator(cfg.data_source.synthetic).write(cfg.data_source.synthetic.path)
     for name, df in tables.items():
         print(f"{name:20s} {len(df):>8,d} rows")
-    print("\nPlanted anomalies:\n" + tables["planted_anomalies"].rule.value_counts().to_string())
+    print(f"\nWritten to {cfg.data_source.synthetic.path}")
 
 
 async def _run_agent(args) -> None:

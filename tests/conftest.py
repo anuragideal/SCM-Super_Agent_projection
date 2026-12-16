@@ -37,8 +37,13 @@ def source(config):
 
 
 @pytest.fixture(scope="session")
-def planted(source):
-    return source.planted_anomalies()
+def planted(config, source):
+    """What the generator injected (kept in memory; the generator is deterministic for a fixed seed)."""
+    from scm_agents.data.synthetic import SyntheticDataGenerator
+
+    gen = SyntheticDataGenerator(config.data_source.synthetic)
+    gen.generate()
+    return gen.planted_anomalies()
 
 
 class StubStructured:

@@ -33,7 +33,9 @@ llm:
 
 # --- Where data comes from -----------------------------------------------------
 data_source:
-  type: synthetic               # synthetic | bigquery | <module.path:ClassName>
+  type: synthetic               # synthetic | csv | bigquery | <module.path:ClassName>
+  csv:                          # your own test data: one CSV per table, same columns as the generated files
+    path: data/test
   synthetic:
     path: data/synthetic
     regenerate: false
@@ -44,7 +46,7 @@ data_source:
     history_days: 120
     forecast_horizon_days: 28
     as_of_date: null            # null = today
-    anomaly_rates:              # share of item-location rows that get a planted anomaly
+    anomaly_rates:              # share of item-location rows that get an injected anomaly
       negative_on_hand: 0.01
       stockout_with_inbound: 0.02
       stockout: 0.02

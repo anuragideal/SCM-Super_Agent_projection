@@ -72,9 +72,14 @@ class BigQueryConfig(BaseModel):
     columns: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
+class CsvConfig(BaseModel):
+    path: str = "data/test"
+
+
 class DataSourceConfig(BaseModel):
-    type: str = "synthetic"
+    type: str = "synthetic"                 # synthetic | csv | bigquery | "pkg.module:Class"
     synthetic: SyntheticConfig = Field(default_factory=SyntheticConfig)
+    csv: CsvConfig = Field(default_factory=CsvConfig)
     bigquery: BigQueryConfig = Field(default_factory=BigQueryConfig)
 
 

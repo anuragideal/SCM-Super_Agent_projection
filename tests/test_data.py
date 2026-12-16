@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 from scm_agents.core.models import Level
 from scm_agents.data.base import SCHEMA, TableName
@@ -9,10 +10,28 @@ from .conftest import AS_OF
 
 
 def test_generator_is_deterministic(config):
-    a = SyntheticDataGenerator(config.data_source.synthetic).generate()
+    gen = SyntheticDataGenerator(config.data_source.synthetic)
+    a = gen.generate()
     b = SyntheticDataGenerator(config.data_source.synthetic).generate()
     pd.testing.assert_frame_equal(a["inventory_snapshot"], b["inventory_snapshot"])
-    assert len(a["planted_anomalies"]) > 50
+    assert len(gen.planted_anomalies()) > 50 and "planted_anomalies" not in a
+
+
+def test_no_answer_key_on_disk_and_csv_source(config, source, tmp_path):
+    from scm_agents.data.synthetic import CsvDataSource
+
+    folder = source.path
+    assert not (folder / "planted_anomalies.csv").exists()
+    # a user-supplied folder (no generator settings file) is read as-is and never regenerated
+    import shutil
+
+    for t in SCHEMA:
+        shutil.copy(folder / f"{t.value}.csv", tmp_path / f"{t.value}.csv")
+    own = CsvDataSource(tmp_path)
+    assert own.as_of_date() == AS_OF and len(own.fetch("items")) == 40
+    (tmp_path / "items.csv").unlink()
+    with pytest.raises(FileNotFoundError, match="items.csv"):
+        CsvDataSource(tmp_path)
 
 
 def test_source_schema(source):
