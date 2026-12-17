@@ -47,7 +47,7 @@ In short: LangChain gives us provider-agnostic models and structured output; Lan
 ### One command: start everything, auto-restart on crash
 
 ```bash
-pip install -e ".[dev,bigquery]"
+pip install -r requirements.txt   # exact tested versions (or: pip install -e ".[dev,bigquery]")
 python main.py                 # MCP server + 3 agents + super agent + web UI; opens http://127.0.0.1:8080
 python main.py --no-llm        # same, rule-based explanations (no API key)
 python main.py -i              # also a question prompt in the terminal
