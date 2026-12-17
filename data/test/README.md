@@ -37,7 +37,12 @@ If your plan sets safety stock per day (for example every day for the next 52 we
 
 ## Rules
 
-- Dates are `YYYY-MM-DD`. The latest `snapshot_date` is the "as of" date.
+- Dates are best as `YYYY-MM-DD`. Day/month/year as Excel saves it (`17/12/26`, `17/12/2026`,
+  `17-12-2026`, `17.12.2026`) also works. Each column is read in one order: day first, unless a value
+  like `12/17/26` shows it is month first. A column that mixes both orders, or a value that is not a
+  date, stops the app with an error naming the file, column and value. Two-digit years mean 20xx.
+- The latest `snapshot_date` is the "as of" date. Sales are read for the 28 days (56 for safety stock)
+  before it and forecasts after it, so keep those dates in that window or demand shows as zero.
 - IDs are read as text, so `953` and `0953` are different IDs.
 - `location_id` covers both stores and DCs. Item/store and item/DC rows go in the same files.
 - Extra columns are ignored. A missing column stops the app with an error that names it.

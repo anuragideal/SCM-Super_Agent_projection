@@ -357,7 +357,21 @@ class BaseAgent(ABC):
         payload = await self.tools.call(tool, arguments)
         records = payload.get("records", []) if isinstance(payload, dict) else payload
         meta = {k: v for k, v in (payload or {}).items() if k != "records"} if isinstance(payload, dict) else {}
-        return pd.DataFrame(records), meta
+        return _restore_numeric(pd.DataFrame(records)), meta
+
+
+def _restore_numeric(df: pd.DataFrame) -> pd.DataFrame:
+    """JSON turns a missing number into null, which leaves a column of numbers and None as 'object'.
+    Make those columns numeric again (None -> NaN). Text columns, ids included, are left alone."""
+    for col in df.columns:
+        if df[col].dtype == object:
+            values = df[col].dropna()
+            if len(values) and not values.map(lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)).all():
+                continue
+            if len(values) == 0 and col.endswith(("_id", "_type", "_date")):
+                continue
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+    return df
 
 
 class ToolGatewayLike(Protocol):

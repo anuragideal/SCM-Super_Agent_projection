@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
@@ -149,3 +151,32 @@ def test_time_phased_safety_stock(source, config, tmp_path):
     undated = SupplyChainViews(source, config.metrics)
     original = ss[(ss.item_id == "1003") & (ss.location_id == "1")].safety_stock_units.iloc[0]
     assert undated.inventory_position(Level.ITEM_STORE, item_ids=["1003"], location_ids=["1"]).iloc[0].safety_stock_units == original
+
+
+def test_own_data_with_excel_dates_and_no_recent_sales(config, tmp_path):
+    """User-style data: dates saved by Excel as 17/12/26, long numeric ids, no sales in the window."""
+    import shutil
+
+    from scm_agents.data.synthetic import CsvDataSource
+
+    for f in Path("data/test").glob("*.csv"):
+        shutil.copy(f, tmp_path / f.name)
+    for name, col in [("inventory_snapshot", "snapshot_date"), ("in_transit", "ship_date"),
+                      ("in_transit", "expected_arrival_date"), ("forecast", "date"), ("sales_history", "date")]:
+        df = pd.read_csv(tmp_path / f"{name}.csv", dtype=str)
+        df[col] = pd.to_datetime(df[col]).dt.strftime("%d/%m/%y")
+        df.to_csv(tmp_path / f"{name}.csv", index=False)
+    for name in ["items", "inventory_snapshot", "in_transit", "sales_history", "forecast", "safety_stock"]:
+        df = pd.read_csv(tmp_path / f"{name}.csv", dtype=str)
+        df["item_id"] = df.item_id.replace("1001", "689796875")
+        df.to_csv(tmp_path / f"{name}.csv", index=False)
+    pd.read_csv(tmp_path / "sales_history.csv").iloc[0:0].to_csv(tmp_path / "sales_history.csv", index=False)
+
+    src = CsvDataSource(tmp_path)
+    assert str(src.as_of_date()) == "2026-12-17"
+    v = SupplyChainViews(src, config.metrics)
+    pos = v.inventory_position(Level.ITEM_STORE, item_ids=["689796875"], location_ids=["1"])
+    assert len(pos) == 1 and pos.iloc[0].on_hand == 29
+    for level in Level:
+        v.safety_stock_position(level, item_ids=["689796875"])
+        v.projected_stockouts(level, item_ids=["689796875"])

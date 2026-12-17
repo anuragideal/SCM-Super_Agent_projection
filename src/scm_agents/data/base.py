@@ -8,6 +8,8 @@ backend (Snowflake, Postgres, an API) only has to implement :meth:`DataSource.fe
 
 from __future__ import annotations
 
+import re
+
 from abc import ABC, abstractmethod
 from datetime import date
 from enum import Enum
@@ -102,6 +104,51 @@ ID_COLUMNS = ("item_id", "location_id", "origin_id", "destination_id", "parent_d
 Filters = dict[str, Iterable[Any]]
 
 
+_SLASHED = re.compile(r"^\s*(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})\s*$")
+
+
+def parse_dates(values: pd.Series, where: str = "date") -> pd.Series:
+    """Read a date column the same way for every row.
+
+    Accepts ISO dates (2026-12-17, also with a time) and the day/month/year layouts Excel writes
+    when a CSV is saved with regional settings (17/12/26, 17/12/2026, 17-12-2026). For slashed dates
+    the order is decided once for the whole column: day first unless some value only makes sense as
+    month first (e.g. 12/17/26). Ambiguous columns (every value could be either) are read day first,
+    the common Excel layout outside the US. Blank cells stay empty; anything else unreadable raises an
+    error that names the file, column and value.
+    """
+    if pd.api.types.is_datetime64_any_dtype(values):
+        return values
+    text = values.astype("string").str.strip().replace("", pd.NA)
+    present = text.dropna()
+    if present.empty:
+        return pd.to_datetime(text, errors="coerce")
+    try:
+        return pd.to_datetime(text, format="ISO8601")
+    except (ValueError, TypeError):
+        pass
+    parts = present.str.extract(_SLASHED)
+    bad = present[parts[0].isna()]
+    if not bad.empty:
+        raise ValueError(f"{where}: can't read {bad.iloc[0]!r} as a date. Use YYYY-MM-DD (e.g. 2026-12-17) "
+                         "or day/month/year (17/12/2026).")
+    first, second = parts[0].astype(int), parts[1].astype(int)
+    day_first = not (second > 12).any()          # a 'day' above 12 in the second place means month first
+    if not day_first and (first > 12).any():
+        a, b = present[first > 12].iloc[0], present[second > 12].iloc[0]
+        raise ValueError(f"{where}: mixes day/month and month/day order ({a!r} and {b!r}). "
+                         "Save the dates as YYYY-MM-DD.")
+    year = parts[2].where(parts[2].str.len() == 4, "20" + parts[2])
+    day, month = (first, second) if day_first else (second, first)
+    iso = year + "-" + month.astype(str).str.zfill(2) + "-" + day.astype(str).str.zfill(2)
+    out = pd.Series(pd.NaT, index=values.index, dtype="datetime64[ns]")
+    parsed = pd.to_datetime(iso, format="%Y-%m-%d", errors="coerce")
+    if parsed.isna().any():
+        raise ValueError(f"{where}: {present[parsed.isna()].iloc[0]!r} is not a real date.")
+    out.loc[present.index] = parsed.to_numpy()
+    return out
+
+
 class DataSource(ABC):
     """Base class for every data backend."""
 
@@ -132,11 +179,12 @@ class DataSource(ABC):
         table = TableName(table)
         for col in ("snapshot_date", "date", "ship_date", "expected_arrival_date"):
             if col in df.columns:
-                df[col] = pd.to_datetime(df[col])
+                df[col] = parse_dates(df[col], f"{table.value}.{col}")
         for col in ID_COLUMNS:
             if col in df.columns:
                 df[col] = df[col].astype("string").astype(object).where(df[col].notna(), None)
         missing = set(SCHEMA[table]) - set(df.columns)
         if missing:
-            raise ValueError(f"{table.value}: data source is missing columns {sorted(missing)}")
+            raise ValueError(f"{table.value}: missing column(s) {sorted(missing)}. Found {list(df.columns)}. "
+                             f"Expected {list(SCHEMA[table])} (names are case-sensitive).")
         return df

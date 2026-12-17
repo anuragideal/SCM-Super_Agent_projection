@@ -157,7 +157,9 @@ class SupplyChainViews:
         base["location_type"] = base.location_id.map(loc_type)
 
         store_rows = base[base.location_type == "store"].merge(demand, on=["item_id", "location_id"], how="left")
-        store_rows["days_since_last_sale"] = (pd.Timestamp(as_of) - store_rows.last_sale_date).dt.days
+        # an item-store with no sales in the window has no last sale date; keep the column a date type
+        last_sale = pd.to_datetime(store_rows.last_sale_date)
+        store_rows["days_since_last_sale"] = (pd.Timestamp(as_of) - last_sale).dt.days
         store_rows["below_ss"] = (store_rows.on_hand + store_rows.in_transit_qty) < store_rows.safety_stock_units
 
         if level == Level.ITEM_STORE:
@@ -226,12 +228,14 @@ class SupplyChainViews:
         sales = self.source.fetch(TableName.SALES_HISTORY, {"item_id": item_ids, "location_id": stores},
                                   date_from=self.as_of - timedelta(days=lookback), date_to=self.as_of)
         if level == Level.ITEM_DC:
-            sales["location_id"] = sales.location_id.map(self._store_to_dc())
+            sales["location_id"] = sales.location_id.map(self._store_to_dc()).astype(object)
         elif level == Level.ITEM:
             sales["location_id"] = "ALL"
         daily = sales.groupby(["item_id", "location_id", "date"], dropna=False).units.sum().reset_index()
         stats = daily.groupby(["item_id", "location_id"], dropna=False).units.agg(
             mean_daily_demand="mean", std_daily_demand="std").reset_index()
+        stats = stats.astype({"item_id": object, "location_id": object,
+                              "mean_daily_demand": float, "std_daily_demand": float})
 
         if level == Level.ITEM:
             pol = ss.groupby("item_id").agg(
@@ -243,7 +247,7 @@ class SupplyChainViews:
             pol["location_id"] = "ALL"
             inv["location_id"] = "ALL"
         else:
-            pol = ss[ss.location_id.isin(targets)]
+            pol = ss[ss.location_id.isin(targets)].astype({"location_id": object})
 
         out = pol.merge(stats, on=["item_id", "location_id"], how="left")
         out["service_level"] = out.service_level.fillna(default_service_level)
@@ -284,7 +288,7 @@ class SupplyChainViews:
                                date_from=start, date_to=as_of + timedelta(days=28))
         df = fc.merge(sales, on=["date", "item_id", "location_id"], how="left")
         if level == Level.ITEM_DC:
-            df["location_id"] = df.location_id.map(self._store_to_dc())
+            df["location_id"] = df.location_id.map(self._store_to_dc()).astype(object)
         elif level == Level.ITEM:
             df["location_id"] = "ALL"
         df = df.groupby(["item_id", "location_id", "date"]).agg(
@@ -356,7 +360,7 @@ class SupplyChainViews:
                                date_from=self.as_of + timedelta(days=1),
                                date_to=self.as_of + timedelta(days=horizon))
         if level == Level.ITEM_DC:
-            fc["location_id"] = fc.location_id.map(self._store_to_dc())
+            fc["location_id"] = fc.location_id.map(self._store_to_dc()).astype(object)
         elif level == Level.ITEM:
             fc["location_id"] = "ALL"
         fc["day"] = (fc.date - as_of).dt.days
@@ -382,9 +386,9 @@ class SupplyChainViews:
         receipts = receipts.reindex(columns=range(1, horizon + 1))
 
         idx = pd.MultiIndex.from_frame(inv[key_cols])
-        fallback = inv.set_index(key_cols).avg_daily_demand.fillna(0)
+        fallback = pd.to_numeric(inv.set_index(key_cols).avg_daily_demand, errors="coerce").fillna(0)
         dem = demand.reindex(idx).astype(float)
-        dem = dem.apply(lambda col: col.fillna(fallback)).to_numpy()  # no forecast -> recent run rate
+        dem = dem.apply(lambda col: col.fillna(fallback)).to_numpy(dtype=float)  # no forecast -> recent run rate
         rec = receipts.reindex(idx).fillna(0).to_numpy(dtype=float)
         stock = (inv.on_hand - inv.allocated).clip(lower=0).to_numpy(dtype=float)
         ss_today = inv.safety_stock_units.fillna(0).to_numpy(dtype=float)
