@@ -1,7 +1,7 @@
 """LLM access: a provider-agnostic chat model factory and the anomaly reasoner.
 
 The provider and model come from ``llm.*`` in the config and are created through LangChain's
-``init_chat_model`` so the LLM provider, OpenAI, Azure OpenAI, Vertex AI, Bedrock ... are a config change.
+``init_chat_model`` so OpenAI-compatible servers, Azure OpenAI, Vertex AI, Bedrock ... are a config change.
 If the LLM is disabled or a call fails, agents fall back to the rule's own explanation so a run
 never breaks because of the model.
 """
@@ -26,8 +26,6 @@ def build_chat_model(cfg: LLMConfig) -> Any:
 
     kwargs: dict[str, Any] = {"max_tokens": cfg.max_tokens, "timeout": cfg.timeout_seconds,
                               **cfg.provider_extra.get(cfg.provider, {}), **cfg.extra}
-    if cfg.provider == "openai" and cfg.effort:
-        kwargs.setdefault("effort", cfg.effort)
     return init_chat_model(cfg.model, model_provider=cfg.provider, **kwargs)
 
 

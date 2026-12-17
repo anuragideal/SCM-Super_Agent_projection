@@ -49,5 +49,6 @@ def test_provider_extra_only_applies_to_its_provider():
     assert str(model.openai_api_base).startswith("http://localhost:11434")
     assert "betas" not in model.model_kwargs and "fallbacks" not in model.model_kwargs
 
-    default = load_config()
-    assert default.llm.provider_extra["openai"]["betas"] == ["server-side-fallback-2026-07-01"]
+    default = load_config(environ={})
+    assert default.llm.provider == "openai"
+    assert default.llm.provider_extra["openai"]["api_key"] == "replace-me"

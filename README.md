@@ -82,8 +82,8 @@ scm-agents run-agent inventory --level item_store --no-llm
 scm-agents run-agent inventory --level item_dc --no-llm
 scm-agents ask "Why are stores served by DC 901 out of stock?" --no-llm
 
-# with LLM reasoning (the LLM by default)
-export LLM_API_KEY=...                  # or run `your provider's login`
+# with LLM reasoning (any OpenAI-compatible endpoint; defaults to a local Ollama server)
+export LLM_BASE_URL=https://your-llm-endpoint/v1 LLM_API_KEY=... LLM_MODEL=...   # see .env.example
 scm-agents run-agent inventory --level item_dc --output reports/inventory_dc.json
 scm-agents ask "Which items are over-forecast and overstocked at DC 902?"
 
@@ -129,21 +129,20 @@ When the Inventory agent finds, for example, a stockout, it **consults the Safet
 
 ```bash
 scm-agents run-agent inventory --config my_overrides.yaml          # extra YAML files, merged in order
-scm-agents run-agent inventory --set llm.model=gpt-oss:120b  # one-off override
+scm-agents run-agent inventory --set llm.model=gpt-oss:120b       # one-off override
 export SCM__LLM__PROVIDER=openai SCM__LLM__MODEL=gpt-...          # env vars, `__` = nesting
 ```
 
-Key sections: `llm` (provider, model, effort, batching), `data_source` (synthetic or BigQuery tables/column mapping), `metrics` (lookback windows), `mcp` (inprocess / stdio / http), `agents` (class, mode local/a2a, params, rules), `orchestrator` (routing llm/keyword/all).
+Key sections: `llm` (provider, model, endpoint, batching), `data_source` (synthetic or BigQuery tables/column mapping), `metrics` (lookback windows), `mcp` (inprocess / stdio / http), `agents` (class, mode local/a2a, params, rules), `orchestrator` (routing llm/keyword/all).
 
 ### LLM
 
-Models are created with LangChain's `init_chat_model`, so any supported provider works (`openai`, `openai`, `azure_openai`, `google_vertexai`, `bedrock_converse`, ...). The default is the LLM provider `gpt-oss:20b` with structured output (`json_schema`) and the provider's server-side refusal fallback, set under `llm.provider_extra.openai` so it only applies when the provider is the LLM provider.
+Models are created with LangChain's `init_chat_model`, so any supported provider works (`openai`, `azure_openai`, `google_vertexai`, `bedrock_converse`, ...). The default is the `openai` provider pointed at an OpenAI-compatible endpoint, with structured output (`json_schema`). The endpoint, key and model come from `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` (see `.env.example`); out of the box they point at a local Ollama server running `gpt-oss:20b`, with a placeholder key. Provider-specific options live under `llm.provider_extra.<provider>` so they only apply when that provider is selected.
 
 **Open-weight models, on your own machine:** `config/local-llm.yaml` points the agents at any OpenAI-compatible local server (Ollama, LM Studio, vLLM, llama.cpp):
 
 ```bash
 ollama pull gpt-oss:20b
-pip install -e ".[openai]"
 python main.py --config config/local-llm.yaml
 python main.py --config config/local-llm.yaml --set llm.model=granite4.1:8b   # another model (name as `ollama list` shows it)
 ``` If the LLM is disabled or a call fails, agents fall back to the rule's own explanation and report the error in `errors`.

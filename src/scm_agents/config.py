@@ -32,16 +32,15 @@ class AppSettings(BaseModel):
 
 class LLMConfig(BaseModel):
     enabled: bool = True
-    provider: str = "openai"
+    provider: str = "openai"   # any LangChain init_chat_model provider; "openai" also covers OpenAI-compatible servers
     model: str = "gpt-oss:20b"
     max_tokens: int = 16000
-    effort: str | None = "medium"
     structured_output_method: Literal["json_schema", "function_calling"] = "json_schema"
     max_anomalies_per_call: int = 25
     max_anomalies_to_reason: int = 50
     timeout_seconds: float = 300
     extra: dict[str, Any] = Field(default_factory=dict)
-    # settings that only apply to one provider, e.g. {"openai": {"betas": [...]}}; used only when
+    # settings that only apply to one provider, e.g. {"openai": {"base_url": ..., "api_key": ...}}; used only when
     # that provider is selected, so switching provider never leaks another vendor's options
     provider_extra: dict[str, dict[str, Any]] = Field(default_factory=dict)
 

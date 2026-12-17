@@ -1,14 +1,12 @@
 # Open-weight model served locally through an OpenAI-compatible API (Ollama, LM Studio, vLLM, llama.cpp).
 #
 #   ollama pull gpt-oss:20b            # or granite4.1:8b / gemma4 (US-developed alternatives)
-#   pip install -e ".[openai]"
 #   python main.py --config config/local-llm.yaml
 #
 # Nothing leaves your machine. Switch model with --set llm.model=<name as your server lists it>.
 llm:
   provider: openai                  # the OpenAI-compatible client, pointed at the local server below
   model: gpt-oss:20b
-  effort: null                      # provider-specific setting
   structured_output_method: json_schema   # try function_calling if your server rejects json_schema
   # Speed: a laptop runs one request at a time, so keep the number of model calls small.
   max_anomalies_per_call: 10        # one call per agent ...

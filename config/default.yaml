@@ -16,20 +16,20 @@ app:
 # --- LLM used by every agent for anomaly reasoning ---------------------------
 llm:
   enabled: true                 # false = rule-based explanations only (no API calls)
-  provider: openai           # any LangChain init_chat_model provider: openai, openai, azure_openai, google_vertexai, bedrock_converse ...
-  model: gpt-oss:20b
+  # Default: any OpenAI-compatible endpoint (a local Ollama / vLLM / LM Studio server, or your company's
+  # LLM gateway). Set LLM_BASE_URL, LLM_API_KEY and LLM_MODEL in .env or your shell.
+  provider: ${LLM_PROVIDER:-openai}   # any LangChain init_chat_model provider: openai, azure_openai, google_vertexai, bedrock_converse ...
+  model: ${LLM_MODEL:-gpt-oss:20b}
   max_tokens: 16000
-  effort: medium                # openai only: low | medium | high | xhigh | max
   structured_output_method: json_schema   # json_schema | function_calling
   max_anomalies_per_call: 25    # batch size sent to the LLM
   max_anomalies_to_reason: 50   # top-N anomalies (by severity) that get LLM reasoning per run
   timeout_seconds: 300
   extra: {}                     # passed straight to the chat model constructor (any provider)
   provider_extra:               # added only when that provider is selected
-    openai:                  # server-side refusal fallback: retries a declined request on a fallback model
-      betas: [server-side-fallback-2026-07-01]
-      model_kwargs: {fallbacks: default}
-    # openai: {base_url: http://localhost:11434/v1, api_key: ollama}   # e.g. an OpenAI-compatible local server
+    openai:
+      base_url: ${LLM_BASE_URL:-http://localhost:11434/v1}   # Ollama default; vLLM :8000/v1, LM Studio :1234/v1
+      api_key: ${LLM_API_KEY:-replace-me}                    # placeholder; local servers ignore it
 
 # --- Where data comes from -----------------------------------------------------
 data_source:

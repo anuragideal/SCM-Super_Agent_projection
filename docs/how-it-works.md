@@ -193,9 +193,9 @@ All three rules use the last **28 days** of actual sales against the forecast fo
 * If the AI call fails, the agent keeps the rule's standard explanation and notes the error.
 * Each explanation is tagged with who wrote it (`llm:<model>` or `rule`), so readers always know.
 
-The model, provider, batch sizes and effort level are all in the `llm` section of the config.
+The model, provider, endpoint and batch sizes are all in the `llm` section of the config.
 
-**Using an open-weight model instead of the LLM.** The AI's job here is narrow: the rules have already found the problems, and the model only has to explain each one and fill in a fixed form (cause, explanation, action, confidence). A good mid-size open model can do this, and it can run on your own computer so no data leaves it. `config/local-llm.yaml` is set up for this, with smaller batches (10 problems per call) because smaller models do better with less at once. Expect the explanations to be plainer than the LLM's, and compare a sample before relying on them. The rules, numbers and severities don't change, because the AI never decides those.
+**Using an open-weight model on your own machine.** The AI's job here is narrow: the rules have already found the problems, and the model only has to explain each one and fill in a fixed form (cause, explanation, action, confidence). A good mid-size open model can do this, and it can run on your own computer so no data leaves it. `config/local-llm.yaml` is set up for this, with smaller batches (10 problems per call) because smaller models do better with less at once. Expect the explanations to be plainer than a large hosted model's, and compare a sample before relying on them. The rules, numbers and severities don't change, because the AI never decides those.
 
 ---
 
