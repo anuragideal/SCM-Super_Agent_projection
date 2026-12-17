@@ -32,7 +32,6 @@ SCHEMA: dict[TableName, dict[str, str]] = {
         "item_id": "SKU identifier",
         "item_name": "Description",
         "category": "Merchandise category",
-        "unit_cost": "Cost per unit",
         "vendor_lead_time_days": "Vendor -> DC lead time",
     },
     TableName.LOCATIONS: {

@@ -73,7 +73,7 @@ class SafetyStockTooHighRule(AnomalyRule):
 
     def fallback_reason(self, row):
         return ("Manual override or a parameter set for a past peak that was never reset.",
-                "Lower safety stock to the recommended value to release working capital.")
+                "Lower safety stock to the recommended value to cut excess stock.")
 
 
 class SafetyStockAgent(BaseAgent):

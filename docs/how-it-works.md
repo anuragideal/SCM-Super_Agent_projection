@@ -214,13 +214,15 @@ It then rolls the results up as follows.
 | Store in-stock rate | Share of item-store combinations with available stock (on hand minus allocated) above zero. |
 | Out of stock now | Item-store combinations with no available stock that normally sell. "Have stock on the way" counts those flagged *stockout with stock on the way*. |
 | Projected stockouts | Count of *projected stockout* alerts (section 4). "Need action today" counts the critical ones. |
-| Inventory cost at risk | Units short over the horizon on projected stockouts, times the item's unit cost. This is a cost view, not lost sales revenue. |
+| Projected units short | Total units short over the horizon across all projected stockouts. |
 | Units in overdue shipments | Units in shipments flagged as overdue. |
-| Excess stock cost | For overstocked positions: units above 60 days of supply, times unit cost. |
+| Excess units above 60 days | For overstocked positions: units above 60 days of supply. |
 | "If nobody acts" chart | For item-stores in stock today, how many would run out on each of the next 14 days, counting only committed supply. Unlike the alert count, it isn't limited to the lead-time window, so it shows the size of the upcoming problem. |
 | DC scorecard | The same measures grouped by the DC that serves each store. Status: on target at 97% in-stock or better, watch from 93% to 97%, below target under 93%. |
-| Top actions | The most severe problems, ranked by severity and then cost at risk, with at most 3 of the same kind so the list stays varied. |
+| Top actions | The most severe problems, ranked by severity and then projected units short, with at most 3 of the same kind so the list stays varied. |
 | Executive summary | Written by the AI from the snapshot when it is enabled. Otherwise it is a fixed template that fills in the same numbers. |
+
+The system finds out-of-stocks and projected stockouts but does not put a money value on them. No price or cost data is read, and the item master does not need a cost column. Every figure on the dashboard is a count of item-locations or a number of units.
 
 ---
 

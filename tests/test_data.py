@@ -106,3 +106,11 @@ def test_projection_all_levels(source, config):
     for level, n in [(Level.ITEM, 40), (Level.ITEM_DC, 120), (Level.ITEM_STORE, 720)]:
         p = v.projected_stockouts(level)
         assert len(p) == n and (p.projected_units_short >= 0).all()
+
+
+def test_no_cost_or_price_columns(source):
+    """Out-of-stock detection works on units only; no cost or price data is generated or required."""
+    for table, cols in SCHEMA.items():
+        assert not [c for c in cols if "cost" in c or "price" in c], table
+        df = source.fetch(table)
+        assert not [c for c in df.columns if "cost" in c or "price" in c], table

@@ -15,3 +15,11 @@ async def test_leadership_snapshot_and_html(config, source):
     summary = executive_summary(snap)
     page = render_leadership_html(snap, summary)
     assert page.startswith("<!DOCTYPE html>") and "DC scorecard" in page and "901" in page
+
+
+async def test_leadership_snapshot_has_no_money_figures(config, source):
+    async with AgentRuntime(config, source=source) as rt:
+        snap = await build_snapshot(rt, reason_with_llm=False)
+    assert not [k for k in snap["kpis"] if "cost" in k or "value" in k or "price" in k]
+    assert snap["kpis"]["overstock_units_above_60d"] >= 0
+    assert "$" not in executive_summary(snap)

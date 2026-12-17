@@ -83,7 +83,6 @@ class SyntheticDataGenerator:
                 "item_id": [str(self.cfg.item_id_start + i) for i in range(n)],
                 "item_name": [f"Item {self.cfg.item_id_start + i}" for i in range(n)],
                 "category": self.rng.choice(CATEGORIES, n),
-                "unit_cost": np.round(self.rng.uniform(1.5, 45.0, n), 2),
                 "vendor_lead_time_days": self.rng.integers(7, 22, n),
             }
         )
