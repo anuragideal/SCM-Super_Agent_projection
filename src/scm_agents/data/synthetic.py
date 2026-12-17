@@ -388,6 +388,8 @@ class CsvDataSource(DataSource):
             if values:
                 mask &= df[col].isin(values)
         date_col = DATE_COLUMNS.get(table)
+        if date_col not in df.columns:  # optional date column absent (e.g. one safety stock row per location)
+            date_col = None
         if date_col and date_from is not None:
             mask &= df[date_col] >= pd.Timestamp(date_from)
         if date_col and date_to is not None:

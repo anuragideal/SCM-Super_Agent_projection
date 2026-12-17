@@ -86,6 +86,14 @@ DATE_COLUMNS: dict[TableName, str] = {
     TableName.SALES_HISTORY: "date",
     TableName.FORECAST: "date",
     TableName.IN_TRANSIT: "expected_arrival_date",
+    TableName.SAFETY_STOCK: "date",  # only when safety stock is time-phased (see OPTIONAL_COLUMNS)
+}
+
+#: Columns a table may have. safety_stock.date makes safety stock time-phased: one row per
+#: item-location per day (for example 52 weeks ahead from the planning day). Without it, one row
+#: per item-location applies to every day.
+OPTIONAL_COLUMNS: dict[TableName, dict[str, str]] = {
+    TableName.SAFETY_STOCK: {"date": "Day this safety stock applies to (time-phased safety stock)"},
 }
 
 # id columns are always strings (BigQuery STRING), even when they hold only digits

@@ -24,7 +24,16 @@ Each file here holds one example row so you can see the format. Replace the file
 | `in_transit.csv` | shipment_id, item_id, origin_id, destination_id, qty, ship_date, expected_arrival_date, status (`in_transit` or `delivered`) |
 | `sales_history.csv` | date, item_id, location_id, units |
 | `forecast.csv` | date, item_id, location_id, forecast_units |
-| `safety_stock.csv` | item_id, location_id, service_level (0-1), safety_stock_units, lead_time_days, lead_time_std_days |
+| `safety_stock.csv` | item_id, location_id, **date** (optional), service_level (0-1), safety_stock_units, lead_time_days, lead_time_std_days |
+
+## Safety stock by day (optional `date` column)
+
+If your plan sets safety stock per day (for example every day for the next 52 weeks from the planning day), add a `date` column and give one row per item, location and day:
+
+- **Today's checks** (below safety stock, too low / too high vs recommended, the current position) use the row dated on the as-of date. If there's no row for that day, the latest earlier row within 31 days is used (`metrics.safety_stock_lookback_days`). If the plan starts after the as-of date, its first day is used.
+- **The 14-day projection** uses each day's own value, so a planned step-up (for example before a promotion) shows up as the day stock falls below safety stock.
+- Missing days carry the previous day's value forward.
+- Without a `date` column, one row per item and location applies to every day, as before.
 
 ## Rules
 

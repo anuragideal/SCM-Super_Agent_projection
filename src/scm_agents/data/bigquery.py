@@ -13,7 +13,7 @@ from typing import Any
 import pandas as pd
 
 from scm_agents.config import BigQueryConfig
-from scm_agents.data.base import DATE_COLUMNS, SCHEMA, DataSource, Filters, TableName
+from scm_agents.data.base import DATE_COLUMNS, OPTIONAL_COLUMNS, SCHEMA, DataSource, Filters, TableName
 
 
 class BigQueryDataSource(DataSource):
@@ -51,8 +51,10 @@ class BigQueryDataSource(DataSource):
         self, table: TableName, filters: Filters | None, date_from: date | None, date_to: date | None
     ) -> tuple[str, list[tuple[str, str, Any]]]:
         """Return (SQL, [(param_name, bq_type, value)]) - kept pure for unit testing."""
+        extra = [c for c in self.cfg.optional_columns.get(table.value, []) if c in OPTIONAL_COLUMNS.get(table, {})]
+        logical = [*SCHEMA[table], *extra]
         cols = ", ".join(
-            f"{self._physical(table, c)} AS {c}" if self._physical(table, c) != c else c for c in SCHEMA[table]
+            f"{self._physical(table, c)} AS {c}" if self._physical(table, c) != c else c for c in logical
         )
         where, params = [], []
         for i, (col, values) in enumerate((filters or {}).items()):
@@ -63,6 +65,8 @@ class BigQueryDataSource(DataSource):
             where.append(f"CAST({self._physical(table, col)} AS STRING) IN UNNEST(@{name})")
             params.append((name, "ARRAY<STRING>", [str(v) for v in values]))
         date_col = DATE_COLUMNS.get(table)
+        if date_col not in logical:
+            date_col = None
         if date_col and date_from is not None:
             where.append(f"DATE({self._physical(table, date_col)}) >= @date_from")
             params.append(("date_from", "DATE", date_from))

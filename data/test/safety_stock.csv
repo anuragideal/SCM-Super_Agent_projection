@@ -1,3 +1,7 @@
-item_id,location_id,service_level,safety_stock_units,lead_time_days,lead_time_std_days
-1001,1,0.95,17,3,0.5
-1001,901,0.95,60,13,2.0
+item_id,location_id,date,service_level,safety_stock_units,lead_time_days,lead_time_std_days
+1001,1,2026-12-17,0.95,17,3,0.5
+1001,1,2026-12-18,0.95,17,3,0.5
+1001,1,2026-12-19,0.95,22,3,0.5
+1001,901,2026-12-17,0.95,60,13,2.0
+1001,901,2026-12-18,0.95,60,13,2.0
+1001,901,2026-12-19,0.95,60,13,2.0

@@ -69,6 +69,8 @@ class BigQueryConfig(BaseModel):
     max_rows: int = 500_000
     tables: dict[str, str] = Field(default_factory=dict)
     columns: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # optional columns your tables have, e.g. {"safety_stock": ["date"]} for daily safety stock
+    optional_columns: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class CsvConfig(BaseModel):
@@ -89,6 +91,7 @@ class MetricsConfig(BaseModel):
     overdue_grace_days: int = 2
     projection_horizon_days: int = 14
     overdue_assumed_arrival_days: int = 2
+    safety_stock_lookback_days: int = 31   # daily safety stock: how far back to find the row in effect today
 
 
 class MCPConfig(BaseModel):

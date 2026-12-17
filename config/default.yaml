@@ -72,6 +72,7 @@ data_source:
       forecast: fct_forecast_daily
       safety_stock: fct_safety_stock
     columns: {}                 # optional per-table column renames, e.g. {inventory_snapshot: {qty_on_hand: on_hand}}
+    optional_columns: {}        # e.g. {safety_stock: [date]} when safety stock is set per day
 
 # --- Metric settings shared by the data views -----------------------------------
 metrics:
@@ -81,6 +82,7 @@ metrics:
   overdue_grace_days: 2
   projection_horizon_days: 14         # how far ahead projected stockouts look
   overdue_assumed_arrival_days: 2     # a shipment already past its ETA is assumed to arrive in N days
+  safety_stock_lookback_days: 31      # daily safety stock: use the latest row on or before today, up to N days back
 
 # --- MCP server that exposes data tools to agents ---------------------------------
 mcp:

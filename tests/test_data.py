@@ -114,3 +114,38 @@ def test_no_cost_or_price_columns(source):
         assert not [c for c in cols if "cost" in c or "price" in c], table
         df = source.fetch(table)
         assert not [c for c in df.columns if "cost" in c or "price" in c], table
+
+
+def test_time_phased_safety_stock(source, config, tmp_path):
+    """safety_stock.csv with a date column: today's row drives current checks, each day's row the projection."""
+    import shutil
+
+    from scm_agents.data.synthetic import CsvDataSource
+
+    for t in SCHEMA:
+        shutil.copy(source.path / f"{t.value}.csv", tmp_path / f"{t.value}.csv")
+    ss = pd.read_csv(tmp_path / "safety_stock.csv", dtype={"item_id": str, "location_id": str})
+    days = pd.date_range(pd.Timestamp(AS_OF) - pd.Timedelta(days=3), periods=3 + 365)
+    daily = ss.loc[ss.index.repeat(len(days))].reset_index(drop=True)
+    daily["date"] = list(days) * len(ss)
+    key = (daily.item_id == "1003") & (daily.location_id == "1")
+    daily.loc[key & (daily.date < pd.Timestamp(AS_OF)), "safety_stock_units"] = 99   # history: ignored
+    daily.loc[key & (daily.date == pd.Timestamp(AS_OF)), "safety_stock_units"] = 2    # today
+    daily.loc[key & (daily.date > pd.Timestamp(AS_OF)), "safety_stock_units"] = 2
+    daily.loc[key & (daily.date >= pd.Timestamp(AS_OF) + pd.Timedelta(days=5)), "safety_stock_units"] = 50
+    daily["date"] = daily.date.dt.strftime("%Y-%m-%d")
+    daily.to_csv(tmp_path / "safety_stock.csv", index=False)
+
+    v = SupplyChainViews(CsvDataSource(tmp_path), config.metrics)
+    pos = v.inventory_position(Level.ITEM_STORE, item_ids=["1003"], location_ids=["1"]).iloc[0]
+    assert pos.safety_stock_units == 2                       # today's value, not history or the future
+    ssp = v.safety_stock_position(Level.ITEM_STORE, item_ids=["1003"], location_ids=["1"]).iloc[0]
+    assert ssp.safety_stock_units == 2
+    proj = v.projected_stockouts(Level.ITEM_STORE, item_ids=["1003"], location_ids=["1"]).iloc[0]
+    assert proj.max_safety_stock_horizon == 50               # the step-up on day 5 is seen
+    assert proj.projected_below_ss_day <= 5
+
+    # same data without the date column still works (one row per item-location)
+    undated = SupplyChainViews(source, config.metrics)
+    original = ss[(ss.item_id == "1003") & (ss.location_id == "1")].safety_stock_units.iloc[0]
+    assert undated.inventory_position(Level.ITEM_STORE, item_ids=["1003"], location_ids=["1"]).iloc[0].safety_stock_units == original

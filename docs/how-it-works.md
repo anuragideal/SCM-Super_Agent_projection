@@ -158,6 +158,15 @@ In words: "enough extra stock to cover normal ups and downs in demand and delive
 
 Safety stock rules only run at store and DC level. A network-wide sum of safety stocks isn't a meaningful number.
 
+**Safety stock that changes by day.** Many planning systems set safety stock for every day ahead, for example one value per day for the next 52 weeks from the planning day. Add a `date` column to the safety stock data to use it, with one row per item, location and day.
+
+* Every check about **today** uses today's row. That covers below safety stock, too low or too high against the recommended level, and the numbers in the current position. If today has no row, the latest earlier row within 31 days is used. If the plan only starts later, its first day is used.
+* The **14-day projection** compares the projected stock on each day with that day's safety stock. A planned increase, for example ahead of a promotion, is caught on the day it starts. The projection also reports the highest safety stock in the 14 days.
+* Days with no row keep the previous day's value.
+* Without a `date` column, the single value applies to every day.
+
+For BigQuery, set `data_source.bigquery.optional_columns: {safety_stock: [date]}`. Only the days needed are then read: 31 days back for today's value, and 14 days ahead for the projection.
+
 ---
 
 ## 6. Forecast agent rules

@@ -60,6 +60,36 @@ class SupplyChainViews:
         # item level: the whole network
         return loc.location_id.tolist(), stores.location_id.tolist()
 
+    def safety_stock(self, filters, horizon_days: int = 0) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+        """Safety stock in effect today, plus (for time-phased data) the value for each future day.
+
+        Returns ``(today, daily)``. ``today`` has one row per item-location. When the table has a
+        ``date`` column (one row per item-location per day), today's row is the latest one on or
+        before the as-of date (or the first one after it if the plan starts later), and ``daily`` is
+        indexed by (item_id, location_id) with columns 1..horizon_days holding that day's safety
+        stock (carried forward over missing days). Without a ``date`` column ``daily`` is None and
+        the single row applies to every day.
+        """
+        keys = ["item_id", "location_id"]
+        as_of = pd.Timestamp(self.as_of)
+        ss = self.source.fetch(TableName.SAFETY_STOCK, filters,
+                               date_from=self.as_of - timedelta(days=self.m.safety_stock_lookback_days),
+                               date_to=self.as_of + timedelta(days=max(horizon_days, 0)))
+        if "date" not in ss.columns or ss["date"].isna().all():
+            return ss.drop(columns=["date"], errors="ignore"), None
+        ss = ss.dropna(subset=["date"]).sort_values("date")
+        current = ss[ss.date <= as_of].groupby(keys).tail(1)
+        later = ss[ss.date > as_of].groupby(keys).head(1)
+        later = later[~later.set_index(keys).index.isin(current.set_index(keys).index)]
+        today = pd.concat([current, later]).drop(columns=["date"]).reset_index(drop=True)
+        if horizon_days <= 0:
+            return today, None
+        ss["day"] = (ss.date - as_of).dt.days
+        grid = ss.pivot_table(index=keys, columns="day", values="safety_stock_units", aggfunc="last")
+        days = range(int(min(grid.columns.min(), 0)), horizon_days + 1)
+        daily = grid.reindex(columns=days).ffill(axis=1).bfill(axis=1)
+        return today, daily.loc[:, list(range(1, horizon_days + 1))]
+
     def _store_to_dc(self) -> dict[str, str]:
         loc = self.locations()
         st = loc[loc.location_type == "store"]
@@ -115,7 +145,7 @@ class SupplyChainViews:
             open_shipments=("shipment_id", "count"),
         ).reset_index().rename(columns={"destination_id": "location_id"})
 
-        ss = self.source.fetch(TableName.SAFETY_STOCK, {"item_id": item_ids, "location_id": targets + stores})
+        ss, _ = self.safety_stock({"item_id": item_ids, "location_id": targets + stores})
         demand = self._demand_stats(item_ids, stores, self.m.demand_lookback_days)
 
         base = snap[["item_id", "location_id", "on_hand", "allocated", "on_order"]]
@@ -190,7 +220,7 @@ class SupplyChainViews:
         inv = self.inventory_position(level, item_ids, location_ids)
         item_ids = _lst(item_ids)
         targets, stores = self._scope(level, _lst(location_ids))
-        ss = self.source.fetch(TableName.SAFETY_STOCK, {"item_id": item_ids, "location_id": targets + stores})
+        ss, _ = self.safety_stock({"item_id": item_ids, "location_id": targets + stores})
 
         lookback = max(self.m.demand_lookback_days, 56)
         sales = self.source.fetch(TableName.SALES_HISTORY, {"item_id": item_ids, "location_id": stores},
@@ -357,7 +387,13 @@ class SupplyChainViews:
         dem = dem.apply(lambda col: col.fillna(fallback)).to_numpy()  # no forecast -> recent run rate
         rec = receipts.reindex(idx).fillna(0).to_numpy(dtype=float)
         stock = (inv.on_hand - inv.allocated).clip(lower=0).to_numpy(dtype=float)
-        ss = inv.safety_stock_units.fillna(0).to_numpy(dtype=float)
+        ss_today = inv.safety_stock_units.fillna(0).to_numpy(dtype=float)
+        ss = np.repeat(ss_today[:, None], horizon, axis=1)  # one value per day
+        if level != Level.ITEM:  # time-phased safety stock: each day's own value
+            _, ss_daily = self.safety_stock({"item_id": item_ids, "location_id": targets}, horizon)
+            if ss_daily is not None:
+                phased = ss_daily.reindex(idx).to_numpy(dtype=float)
+                ss = np.where(np.isnan(phased), ss, phased)
 
         n = len(inv)
         stockout_day = np.full(n, np.nan)
@@ -371,7 +407,7 @@ class SupplyChainViews:
             stockout_day[newly_out] = d + 1
             short += unmet
             stock = np.clip(stock - dem[:, d], 0, None)
-            below_ss_day[(stock < ss) & np.isnan(below_ss_day)] = d + 1
+            below_ss_day[(stock < ss[:, d]) & np.isnan(below_ss_day)] = d + 1
             min_stock = np.minimum(min_stock, stock)
 
         first_receipt = np.where(rec > 0, np.arange(1, horizon + 1), np.inf).min(axis=1)
@@ -386,6 +422,7 @@ class SupplyChainViews:
         ]
         out["projected_units_short"] = short.round(1)
         out["projected_below_ss_day"] = below_ss_day
+        out["max_safety_stock_horizon"] = ss.max(axis=1).round(1) if horizon else ss_today
         out["projected_min_stock"] = min_stock.round(1)
         out["next_receipt_day"] = np.where(np.isinf(first_receipt), np.nan, first_receipt)
         out["can_recover_with_new_order"] = out.projected_stockout_day > out.lead_time_days
