@@ -1,0 +1,3 @@
+snapshot_date,item_id,location_id,on_hand,allocated,on_order
+2026-12-17,1001,901,418,34,0
+2026-12-17,1001,1,29,1,14
