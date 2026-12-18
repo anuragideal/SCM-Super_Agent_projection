@@ -154,9 +154,9 @@ tr.detail td { background: var(--soft); }
 <header>
   <h1>SCM Super Agent</h1>
   <nav class="tabs">
-    <button class="tab active" data-view="chat">Chat</button>
-    <button class="tab" data-view="dash">Leadership dashboard</button>
+    <button class="tab active" data-view="dash">Leadership dashboard</button>
     <button class="tab" data-view="map">Stock map</button>
+    <button class="tab" data-view="chat">Chat</button>
   </nav>
   <div class="spacer"></div>
   <label class="switch" id="llmSwitch" title="Ask the AI model to explain each finding">
@@ -169,7 +169,7 @@ tr.detail td { background: var(--soft); }
 </header>
 
 <main>
-  <section class="view active" id="view-chat">
+  <section class="view" id="view-chat">
     <aside>
       <h2>Try asking</h2>
       <div id="examples"></div>
@@ -201,7 +201,7 @@ tr.detail td { background: var(--soft); }
     </div>
   </section>
 
-  <section class="view" id="view-dash">
+  <section class="view active" id="view-dash">
     <div class="dash">
       <div class="dash-bar">
         <span id="dashState">The dashboard runs every agent across all locations. It can take a little while the first time.</span>
@@ -252,6 +252,7 @@ document.querySelectorAll(".tab").forEach((t) => t.onclick = () => {
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + t.dataset.view));
   if (t.dataset.view === "dash" && !$("#dashFrame").src) loadDashboard(false);
   if (t.dataset.view === "map" && !MAP.data) loadMap(false);
+  if (t.dataset.view === "chat") $("#q").focus();
 });
 
 // ---------------------------------------------------------------- info + status
@@ -716,7 +717,7 @@ $("#usMap").addEventListener("click", () => { if (MAP.dc) back(); });
 
 loadInfo(); loadStatus(); renderHistory();
 setInterval(loadStatus, 10000);
-$("#q").focus();
+loadDashboard(false);   // the dashboard is the landing page
 </script>
 </body>
 </html>
