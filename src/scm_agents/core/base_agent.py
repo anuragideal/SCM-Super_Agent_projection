@@ -29,7 +29,8 @@ from scm_agents.core.rules import AnomalyRule, build_rules
 log = logging.getLogger(__name__)
 
 #: Optional item-file columns shown at the front of the current-position table when present.
-ITEM_POSITION_ATTRS: dict[str, tuple[str, str]] = {"chamber": ("chamber", "text")}
+ITEM_POSITION_ATTRS: dict[str, tuple[str, str]] = {"department": ("department", "text"),
+                                                   "chamber": ("chamber", "text")}
 
 
 @runtime_checkable
@@ -151,6 +152,20 @@ class BaseAgent(ABC):
             out["locations"] = [i for i in request.location_ids if str(i) not in known]
         return {k: v for k, v in out.items() if v}
 
+    async def resolve_departments(self, request: AgentRequest) -> tuple[AgentRequest, list[str]]:
+        """Turn the request's department numbers into their item ids (kept within any items also named).
+
+        Returns the updated request and the department numbers that have no items."""
+        df, _ = await self.call_tool_df("get_items", departments=list(request.department_ids or []))
+        if "department" not in df:
+            return request.model_copy(update={"item_ids": []}), list(request.department_ids or [])
+        found = set(df["department"].astype(str))
+        missing = [d for d in request.department_ids or [] if str(d) not in found]
+        items = [str(i) for i in df["item_id"]]
+        if request.item_ids:
+            items = [i for i in request.item_ids if i in set(items)]
+        return request.model_copy(update={"item_ids": items}), missing
+
     async def _node_fetch(self, state: AgentState) -> AgentState:
         t = time.perf_counter()
         request = state["request"]
@@ -158,18 +173,29 @@ class BaseAgent(ABC):
         errors = list(state.get("errors", []))
         not_found: dict[str, list[str]] = {}
         item_attrs: dict[str, dict[str, Any]] = {}
+        if request.department_ids:  # "department 12": analyse that department's items
+            try:
+                request, missing = await self.resolve_departments(request)
+                if missing:
+                    not_found["departments"] = missing
+            except Exception as exc:
+                errors.append(f"department lookup: {type(exc).__name__}: {exc}")
+                request = request.model_copy(update={"item_ids": []})
         if request.params.get("check_ids", True) and (request.item_ids or request.location_ids):
             try:
-                not_found = await self.unknown_ids(request, item_attrs)
+                not_found = {**await self.unknown_ids(request, item_attrs), **not_found}
             except Exception as exc:  # the check is a courtesy; never block the analysis on it
                 errors.append(f"id check: {type(exc).__name__}: {exc}")
-        nothing_left = (request.item_ids and len(not_found.get("items", [])) == len(request.item_ids)) or \
+        no_dept_items = request.department_ids is not None and len(request.department_ids) > 0 \
+            and not request.item_ids
+        nothing_left = no_dept_items or (request.item_ids and len(not_found.get("items", [])) == len(request.item_ids)) or \
             (request.location_ids and len(not_found.get("locations", [])) == len(request.location_ids))
         if nothing_left:  # every requested item (or location) is unknown: nothing to analyse
             df, ctx = pd.DataFrame(), {}
         else:
             df, ctx = await self.fetch(request, level)
         return {
+            "request": request,
             "level": level,
             "records": df.to_dict("records"),
             "context": {**ctx, "not_found": not_found, "item_attrs": item_attrs},
@@ -325,6 +351,9 @@ class BaseAgent(ABC):
         if not_found.get("locations"):
             ids = not_found["locations"]
             parts.append(("location " if len(ids) == 1 else "locations ") + ", ".join(map(str, ids)))
+        if not_found.get("departments"):
+            ids = not_found["departments"]
+            parts.append(("department " if len(ids) == 1 else "departments ") + ", ".join(map(str, ids)))
         return f"Not found in the data: {' and '.join(parts)}." if parts else ""
 
     # ------------------------------------------------------------------ public
@@ -344,7 +373,8 @@ class BaseAgent(ABC):
         resp.stats["by_severity"] = resp.counts_by_severity()
         resp.stats["by_rule"] = resp.counts_by_rule()
         not_found = (state.get("context") or {}).get("not_found") or {}
-        positions = self.positions(request, state.get("records", []), (state.get("context") or {}).get("item_attrs"))
+        positions = self.positions(state.get("request", request), state.get("records", []),
+                                   (state.get("context") or {}).get("item_attrs"))
         head = []
         if not_found:
             resp.stats["not_found"] = not_found

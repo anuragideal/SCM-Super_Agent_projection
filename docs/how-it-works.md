@@ -46,8 +46,9 @@ Item, store and DC ids are plain numbers stored as text (for example item `1003`
 | "items 1001, 1002 and 1003 at stores 4 & 5" | items 1001, 1002, 1003; stores 4, 5 |
 | "stores served by DC 901" | DC 901 (and looks at its stores) |
 | "warehouse #903", "sku 1004", "store no. 2" | DC 903, item 1004, store 2 |
+| "out of stock in department 30", "dept 30 and 31 at store 1" | every item in departments 30 (and 31); store 1 |
 
-A number only counts as an id when it follows a word like item, sku, product, store, shop, DC or warehouse. "Top 10 items" doesn't make 10 an item. These patterns are in the `orchestrator` section of `config/default.yaml`, so they can be changed without touching code.
+A number only counts as an id when it follows a word like item, sku, product, store, shop, DC, warehouse, department or dept. "Top 10 items" doesn't make 10 an item. These patterns are in the `orchestrator` section of `config/default.yaml`, so they can be changed without touching code.
 
 Which specialists answer depends on keywords: "stock level", "on hand", "out of stock" or "shipment" go to the Inventory agent, "safety stock" or "service level" to the Safety Stock agent, and "forecast", "bias" or "demand" to the Forecast agent. When no keyword matches, all three answer.
 
@@ -260,6 +261,7 @@ Things to check in your own files:
 * **Dates.** `YYYY-MM-DD` is safest. If Excel saved them as day/month/year (for example `17/12/26`), that works too. The tool looks at the whole column once and reads every row the same way: day first, unless a value such as `12/17/26` can only be month first. If a column mixes both orders, or a cell is not a date, the tool stops and names the file, column and value.
 * **Dates in the right window.** The latest `snapshot_date` is "today". Sales are read for the 28 days before it (`metrics.demand_lookback_days`) and forecasts for the days after it. Sales from an older period are ignored, so the item looks like it has no demand.
 * **Column names** must match exactly, including case. A wrong or missing column stops the tool with a message listing the columns it expected and the ones it found.
+* **Department.** `items.csv` can have an optional `department` column (a number, kept as text like the ids, so `012` and `12` are different). Asking about "department 30" analyses every item in that department. A department with no items is reported as not in the data. With BigQuery, list it under `optional_columns` as `items: [department, chamber]`.
 * **Chamber.** `items.csv` can have an optional `chamber` column (for example Ambient, Chilled, Frozen). When it is there, the chamber is shown with each item in the "Current position" table. With BigQuery, list it under `data_source.bigquery.optional_columns` as `items: [chamber]`.
 * **Gaps are fine.** An item with no sales, no forecast, no shipments or no safety stock row is still shown, with zeros or blanks where data is missing.
 

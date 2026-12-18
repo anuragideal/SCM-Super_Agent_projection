@@ -73,7 +73,7 @@ data_source:
       forecast: fct_forecast_daily
       safety_stock: fct_safety_stock
     columns: {}                 # optional per-table column renames, e.g. {inventory_snapshot: {qty_on_hand: on_hand}}
-    optional_columns: {}        # e.g. {safety_stock: [date], items: [chamber]} for optional columns your tables have
+    optional_columns: {}        # e.g. {safety_stock: [date], items: [department, chamber]} for optional columns your tables have
 
 # --- Metric settings shared by the data views -----------------------------------
 metrics:
@@ -189,6 +189,8 @@ orchestrator:
     - '\b(?:stores?|shops?|outlets?)\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)'
   dc_id_patterns:
     - '\b(?:dcs?|warehouses?|distribution\s+cent(?:er|re)s?)\s*(?:#|no\.?|number|ids?)?\s*[:=-]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)'
+  department_patterns:           # "department 12", "dept 12 and 14": every item in those departments
+    - '\b(?:departments?|depts?\.?)\s*(?:#|no\.?|number|ids?)?\s*[:=-]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)'
   max_anomalies_in_answer: 40
   keyword_routes:
     inventory: [inventory, stock level, stock position, how much stock, how many units, units available, available stock, on hand, on-hand, onhand, in transit, in-transit, shipment, stockout, out of stock, overstock, phantom, imbalance]

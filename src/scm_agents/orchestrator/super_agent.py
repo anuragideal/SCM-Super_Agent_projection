@@ -31,6 +31,7 @@ class AgentTask(BaseModel):
     level: Level = Field(description="item, item_store or item_dc")
     item_ids: list[str] | None = Field(default=None, description="Item ids mentioned or implied, else null")
     location_ids: list[str] | None = Field(default=None, description="Store/DC ids mentioned or implied, else null")
+    department_ids: list[str] | None = Field(default=None, description="Item department numbers mentioned, else null")
     rationale: str = Field(default="", description="Why this agent is needed")
 
 
@@ -112,7 +113,11 @@ class SuperAgent:
         """Item, store and DC ids named in a question, e.g. "item 953 at store 1" -> 953 / 1."""
         return {"items": self._find(self.ocfg.item_id_patterns, text),
                 "stores": self._find(self.ocfg.store_id_patterns, text),
-                "dcs": self._find(self.ocfg.dc_id_patterns, text)}
+                "dcs": self._find(self.ocfg.dc_id_patterns, text),
+                "departments": self._find(self.ocfg.department_patterns, text)}
+
+    def _departments(self, request: AgentRequest) -> list[str] | None:
+        return request.department_ids or self.extract_ids(request.question or "")["departments"] or None
 
     def _ids(self, text: str) -> tuple[list[str] | None, list[str] | None]:
         ids = self.extract_ids(text)
@@ -141,8 +146,8 @@ class SuperAgent:
                   if name in self.agents and any(w in lower for w in words)]
         if self.ocfg.routing == "all" or not chosen:
             chosen = list(self.agents)
-        return [AgentTask(agent=a, level=level, item_ids=items, location_ids=locs, rationale="keyword route")
-                for a in chosen]
+        return [AgentTask(agent=a, level=level, item_ids=items, location_ids=locs,
+                          department_ids=self._departments(request), rationale="keyword route") for a in chosen]
 
     async def _plan(self, state: SuperState) -> SuperState:
         request = state["request"]
@@ -151,7 +156,8 @@ class SuperAgent:
             items, locs = self._ids(request.question or "")
             level = request.level or self._default_level(request.question or "", request.location_ids or locs)
             plan = [AgentTask(agent=a, level=level, item_ids=request.item_ids or items,
-                              location_ids=request.location_ids or locs) for a in request.params["agents"]]
+                              location_ids=request.location_ids or locs, department_ids=self._departments(request))
+                    for a in request.params["agents"]]
             return {"plan": plan, "routing": "explicit", "errors": errors}
         if self.ocfg.routing == "llm" and self.llm_enabled and request.question:
             try:
@@ -168,6 +174,7 @@ class SuperAgent:
                 for t in plan:  # ids found by the patterns are authoritative
                     t.item_ids = request.item_ids or items or t.item_ids
                     t.location_ids = request.location_ids or locs or t.location_ids
+                    t.department_ids = self._departments(request) or t.department_ids
                 if plan:
                     if request.level:
                         for t in plan:
@@ -184,7 +191,8 @@ class SuperAgent:
 
         async def call(task: AgentTask) -> tuple[str, AgentResponse | None]:
             req = AgentRequest(question=base.question, level=task.level, item_ids=task.item_ids,
-                               location_ids=task.location_ids, reason_with_llm=base.reason_with_llm,
+                               location_ids=task.location_ids, department_ids=task.department_ids,
+                               reason_with_llm=base.reason_with_llm,
                                params={k: v for k, v in base.params.items() if k != "agents"})
             try:
                 return task.agent, await self.agents[task.agent].run(req)
@@ -252,7 +260,8 @@ class SuperAgent:
                           ("store", [i for i in missing.get("locations", []) if i in named["stores"]]),
                           ("DC", [i for i in missing.get("locations", []) if i in named["dcs"]]),
                           ("location", [i for i in missing.get("locations", [])
-                                        if i not in named["stores"] and i not in named["dcs"]])):
+                                        if i not in named["stores"] and i not in named["dcs"]]),
+                          ("department", missing.get("departments", []))):
             if ids:
                 parts.append(f"{kind}{'s' if len(ids) > 1 else ''} {', '.join(ids)}")
         if not parts:

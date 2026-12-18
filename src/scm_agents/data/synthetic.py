@@ -23,6 +23,9 @@ from scm_agents.data.base import DATE_COLUMNS, ID_COLUMNS, DataSource, Filters, 
 log = logging.getLogger(__name__)
 
 CHAMBERS = {"Frozen": "Frozen", "Dairy": "Chilled", "Produce": "Chilled"}  # everything else: Ambient
+#: Department number per category in the synthetic data.
+DEPARTMENTS = {"Beverages": "10", "Snacks": "11", "Household": "20", "Personal Care": "21", "Frozen": "30",
+               "Dairy": "31", "Produce": "32", "Pet": "40"}
 CATEGORIES = ["Beverages", "Snacks", "Household", "Personal Care", "Frozen", "Dairy", "Produce", "Pet"]
 REGIONS = ["North", "South", "East", "West", "Central"]
 #: City per region for the synthetic map: the DC first, then its stores (name, latitude, longitude).
@@ -104,7 +107,8 @@ class SyntheticDataGenerator:
                 "category": self.rng.choice(CATEGORIES, n),
                 "vendor_lead_time_days": self.rng.integers(7, 22, n),
             }
-        ).assign(chamber=lambda d: d.category.map(CHAMBERS).fillna("Ambient"))
+        ).assign(chamber=lambda d: d.category.map(CHAMBERS).fillna("Ambient"),
+                 department=lambda d: d.category.map(DEPARTMENTS))
 
     def _locations(self) -> pd.DataFrame:
         rows = []
@@ -389,13 +393,17 @@ class SyntheticDataGenerator:
 
 
 SETTINGS_FILE = "_generator_settings.json"
+#: Bump when the generator adds or changes columns, so existing synthetic folders are rebuilt.
+DATA_VERSION = 3  # 3: items.department
 
 
 def generator_settings(cfg: SyntheticConfig) -> str:
     """The settings the CSVs were built from; when they change (e.g. a new id format) the data is rebuilt."""
     import json
 
-    return json.dumps(cfg.model_dump(mode="json", exclude={"path", "regenerate"}), sort_keys=True)
+    settings = cfg.model_dump(mode="json", exclude={"path", "regenerate"})
+    settings["data_version"] = DATA_VERSION
+    return json.dumps(settings, sort_keys=True)
 
 
 class CsvDataSource(DataSource):

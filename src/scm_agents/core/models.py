@@ -37,6 +37,7 @@ class AgentRequest(BaseModel):
     level: Level | None = None
     item_ids: list[str] | None = None
     location_ids: list[str] | None = None
+    department_ids: list[str] | None = None   # item departments; resolved to their items before fetching
     params: dict[str, Any] = Field(default_factory=dict)
     reason_with_llm: bool = True
 

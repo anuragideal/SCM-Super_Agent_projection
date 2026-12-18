@@ -1,2 +1,2 @@
-item_id,item_name,category,vendor_lead_time_days,chamber
-1001,Item 1001,Beverages,13,Ambient
+item_id,item_name,category,vendor_lead_time_days,department,chamber
+1001,Item 1001,Beverages,13,10,Ambient

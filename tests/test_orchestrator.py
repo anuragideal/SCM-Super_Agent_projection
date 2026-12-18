@@ -1,3 +1,4 @@
+from scm_agents.data.base import TableName
 from scm_agents.core.models import Level
 from scm_agents.core.runtime import AgentRuntime
 from scm_agents.orchestrator.super_agent import AgentTask, RoutingPlan
@@ -45,10 +46,10 @@ def test_id_extraction_from_plain_wording(config):
     from scm_agents.orchestrator.super_agent import SuperAgent
 
     sa = SuperAgent(config, {})
-    assert sa.extract_ids("what is the stock level item 953 at store 1") == {"items": ["953"], "stores": ["1"], "dcs": []}
+    assert sa.extract_ids("what is the stock level item 953 at store 1") == {"items": ["953"], "stores": ["1"], "dcs": [], "departments": []}
     assert sa.extract_ids("Items 1001, 1002 and 1003 at stores 4 & 5")["items"] == ["1001", "1002", "1003"]
     assert sa.extract_ids("Items 1001, 1002 and 1003 at stores 4 & 5")["stores"] == ["4", "5"]
-    assert sa.extract_ids("why are stores served by DC 901 out of stock") == {"items": [], "stores": [], "dcs": ["901"]}
+    assert sa.extract_ids("why are stores served by DC 901 out of stock") == {"items": [], "stores": [], "dcs": ["901"], "departments": []}
     assert sa.extract_ids("top 10 items at warehouse #903")["dcs"] == ["903"]
     assert sa.extract_ids("top 10 items at warehouse #903")["items"] == []
 
@@ -75,8 +76,23 @@ async def test_stock_level_question_returns_current_position(config, source):
         assert pos[0]["location_type"] == "store" and "on_hand" in pos[0]
         assert pos[0]["chamber"] in {"Ambient", "Chilled", "Frozen"}          # from the item file
         cols = [c for c, _ in out["results"]["inventory"]["stats"]["position_columns"]]
-        assert cols[0] == "chamber" and "on_hand" in cols
-        assert f"item 1003 at store 1: chamber {pos[0]['chamber']}, on hand" in out["answer"]
+        assert cols[:2] == ["department", "chamber"] and "on_hand" in cols
+        assert f"chamber {pos[0]['chamber']}, on hand" in out["answer"]
         # broad questions don't dump positions
         out = await rt.super_agent.ask("inventory problems at DC 901", reason_with_llm=False)
         assert "positions" not in out["results"]["inventory"]["stats"]
+
+
+async def test_question_by_department(config, source):
+    items = source.fetch(TableName.ITEMS)
+    dept = sorted(items.department)[0]
+    dept_items = set(items[items.department == dept].item_id)
+    async with AgentRuntime(config, source=source) as rt:
+        assert rt.super_agent.extract_ids("stock for dept 30 and 31")["departments"] == ["30", "31"]
+        out = await rt.super_agent.ask(f"What is the stock level for department {dept} at store 1?", reason_with_llm=False)
+        inv = out["results"]["inventory"]
+        pos = inv["stats"].get("positions") or []
+        assert pos and {p["item_id"] for p in pos} <= dept_items and all(p["department"] == dept for p in pos)
+        assert {a["item_id"] for a in inv["anomalies"]} <= dept_items
+        out = await rt.super_agent.ask("out of stock in department 999", reason_with_llm=False)
+        assert "Department 999 is not in the data" in out["answer"] and not out["results"]["inventory"]["anomalies"]

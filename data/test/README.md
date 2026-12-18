@@ -18,7 +18,7 @@ Each file here holds one example row so you can see the format. Replace the file
 
 | File | Columns (exact names) |
 |---|---|
-| `items.csv` | item_id, item_name, category, vendor_lead_time_days, **chamber** (optional, e.g. Ambient, Chilled, Frozen) |
+| `items.csv` | item_id, item_name, category, vendor_lead_time_days, **department** (optional, number), **chamber** (optional, e.g. Ambient, Chilled, Frozen) |
 | `locations.csv` | location_id, location_type (`store` or `dc`), parent_dc_id (blank for DCs), region, **location_name**, **latitude**, **longitude** (last three optional) |
 | `inventory_snapshot.csv` | snapshot_date, item_id, location_id, on_hand, allocated, on_order |
 | `in_transit.csv` | shipment_id, item_id, origin_id, destination_id, qty, ship_date, expected_arrival_date, status (`in_transit` or `delivered`) |
@@ -35,6 +35,13 @@ Each file here holds one example row so you can see the format. Replace the file
   This works when `region` is North, South, East, West, Central, Northeast, Southeast, Southwest,
   Northwest or Midwest. Other region names still get a filter button, but those locations are only
   listed beside the map, not drawn on it.
+
+## Department (optional column in `items.csv`)
+
+`department` is the department number of the item. Ask "out of stock in department 30" or
+"stock for dept 30 at store 1" and the tool looks at every item in that department. It is read as text
+like the ids, so `012` and `12` are different departments. The department is also shown in the
+"Current position" table.
 
 ## Chamber (optional column in `items.csv`)
 

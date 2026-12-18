@@ -96,7 +96,10 @@ DATE_COLUMNS: dict[TableName, str] = {
 #: per item-location applies to every day.
 OPTIONAL_COLUMNS: dict[TableName, dict[str, str]] = {
     TableName.SAFETY_STOCK: {"date": "Day this safety stock applies to (time-phased safety stock)"},
-    TableName.ITEMS: {"chamber": "Storage chamber the item is kept in (e.g. Ambient, Chilled, Frozen)"},
+    TableName.ITEMS: {
+        "chamber": "Storage chamber the item is kept in (e.g. Ambient, Chilled, Frozen)",
+        "department": "Department number the item belongs to (read as text, like the ids)",
+    },
     TableName.LOCATIONS: {
         "location_name": "Display name of the store or DC",
         "latitude": "Latitude in decimal degrees (for the map)",
@@ -105,7 +108,7 @@ OPTIONAL_COLUMNS: dict[TableName, dict[str, str]] = {
 }
 
 # id columns are always strings (BigQuery STRING), even when they hold only digits
-ID_COLUMNS = ("item_id", "location_id", "origin_id", "destination_id", "parent_dc_id", "shipment_id")
+ID_COLUMNS = ("item_id", "location_id", "origin_id", "destination_id", "parent_dc_id", "shipment_id", "department")
 
 Filters = dict[str, Iterable[Any]]
 

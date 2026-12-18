@@ -86,11 +86,15 @@ def build_mcp_server(config: AppConfig, source: DataSource | None = None) -> Fas
         return _envelope(views, df)
 
     @mcp.tool()
-    def get_items(item_ids: list[str] | None = None) -> dict[str, Any]:
-        """Item master data: name, category, vendor lead time, and chamber when the item file has it."""
+    def get_items(item_ids: list[str] | None = None, departments: list[str] | None = None) -> dict[str, Any]:
+        """Item master data: name, category, vendor lead time, plus chamber and department when the item
+        file has them. ``departments`` returns the items of those department numbers."""
         from scm_agents.data.base import TableName
 
-        return _envelope(views, source.fetch(TableName.ITEMS, {"item_id": item_ids}))
+        filters: dict[str, Any] = {"item_id": item_ids}
+        if departments:
+            filters["department"] = [str(d) for d in departments]
+        return _envelope(views, source.fetch(TableName.ITEMS, filters))
 
     @mcp.tool()
     def get_data_health() -> dict[str, Any]:

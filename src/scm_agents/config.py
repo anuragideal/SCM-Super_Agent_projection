@@ -135,6 +135,8 @@ class OrchestratorConfig(BaseModel):
         r"\b(?:stores?|shops?|outlets?)\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)"])
     dc_id_patterns: list[str] = Field(default_factory=lambda: [
         r"\b(?:dcs?|warehouses?|distribution\s+cent(?:er|re)s?)\s*(?:#|no\.?|number|ids?)?\s*[:=-]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)"])
+    department_patterns: list[str] = Field(default_factory=lambda: [
+        r"\b(?:departments?|depts?\.?)\s*(?:#|no\.?|number|ids?)?\s*[:=-]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)"])
     max_anomalies_in_answer: int = 40
 
 
