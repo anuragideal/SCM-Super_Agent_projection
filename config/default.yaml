@@ -33,9 +33,11 @@ llm:
 
 # --- Where data comes from -----------------------------------------------------
 data_source:
-  type: synthetic               # synthetic | csv | bigquery | <module.path:ClassName>
+  type: synthetic               # synthetic | csv (test data) | production | bigquery | <module.path:ClassName>
   csv:                          # your own test data: one CSV per table, same columns as the generated files
     path: data/test
+  production:                   # real data as CSVs, same files and columns as data/test; never pushed to git
+    path: data/production
   synthetic:
     path: data/synthetic
     regenerate: false

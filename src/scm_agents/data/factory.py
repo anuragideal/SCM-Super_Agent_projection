@@ -17,6 +17,12 @@ def create_data_source(config: AppConfig) -> DataSource:
         from scm_agents.data.synthetic import CsvDataSource
 
         return CsvDataSource(config.data_source.csv.path)
+    if kind == "production":  # real data saved as CSVs, read the same way as the test data
+        from scm_agents.data.synthetic import CsvDataSource
+
+        src = CsvDataSource(config.data_source.production.path)
+        src.name = "production"
+        return src
     if kind == "bigquery":
         from scm_agents.data.bigquery import BigQueryDataSource
 

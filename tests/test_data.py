@@ -194,3 +194,17 @@ def test_items_chamber_is_optional_and_kept(source, tmp_path):
     items = pd.read_csv(tmp_path / "items.csv", dtype=str).drop(columns="chamber")
     items.to_csv(tmp_path / "items.csv", index=False)
     assert "chamber" not in CsvDataSource(tmp_path).fetch(TableName.ITEMS).columns   # still loads without it
+
+
+def test_production_folder_source(config, tmp_path):
+    import shutil
+
+    from scm_agents.data.factory import create_data_source
+
+    for f in Path("data/test").glob("*.csv"):
+        shutil.copy(f, tmp_path / f.name)
+    cfg = config.model_copy(deep=True)
+    cfg.data_source.type = "production"
+    cfg.data_source.production.path = str(tmp_path)
+    src = create_data_source(cfg)
+    assert src.name == "production" and len(src.fetch(TableName.ITEMS)) == 1

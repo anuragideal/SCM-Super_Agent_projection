@@ -77,10 +77,15 @@ class CsvConfig(BaseModel):
     path: str = "data/test"
 
 
+class ProductionConfig(BaseModel):
+    path: str = "data/production"     # real data as CSVs; kept out of git
+
+
 class DataSourceConfig(BaseModel):
-    type: str = "synthetic"                 # synthetic | csv | bigquery | "pkg.module:Class"
+    type: str = "synthetic"                 # synthetic | csv | production | bigquery | "pkg.module:Class"
     synthetic: SyntheticConfig = Field(default_factory=SyntheticConfig)
     csv: CsvConfig = Field(default_factory=CsvConfig)
+    production: ProductionConfig = Field(default_factory=ProductionConfig)
     bigquery: BigQueryConfig = Field(default_factory=BigQueryConfig)
 
 

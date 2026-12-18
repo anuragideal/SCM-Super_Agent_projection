@@ -9,3 +9,5 @@ data/synthetic/
 reports/
 logs/
 data/real/
+data/production/*
+!data/production/README.md

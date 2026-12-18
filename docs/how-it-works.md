@@ -256,6 +256,8 @@ python main.py --set data_source.type=csv --set data_source.csv.path=data/my_tes
 
 The tool reads that folder as it is and never changes or regenerates it. Then compare what the agents report with the problems you planned.
 
+**Using your real data.** Save the same seven CSV files in `data/production` and start with `python main.py --set data_source.type=production` (or set `type: production` in `config/default.yaml`). Git ignores the files in that folder, so real data is never pushed to GitHub. The web page shows "Data source: production" so you can tell which data you are looking at.
+
 Things to check in your own files:
 
 * **Dates.** `YYYY-MM-DD` is safest. If Excel saved them as day/month/year (for example `17/12/26`), that works too. The tool looks at the whole column once and reads every row the same way: day first, unless a value such as `12/17/26` can only be month first. If a column mixes both orders, or a cell is not a date, the tool stops and names the file, column and value.
