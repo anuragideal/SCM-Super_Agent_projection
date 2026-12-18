@@ -715,6 +715,13 @@ async function loadMap(refresh) {
 $("#mapRefresh").onclick = () => loadMap(true);
 $("#usMap").addEventListener("click", () => { if (MAP.dc) back(); });
 
+// the dashboard (in its frame) can ask the chat about an item it lists
+window.addEventListener("message", (e) => {
+  if (e.origin !== location.origin || !e.data || typeof e.data.scmAsk !== "string") return;
+  document.querySelector('.tab[data-view="chat"]').click();
+  ask(e.data.scmAsk);
+});
+
 loadInfo(); loadStatus(); renderHistory();
 setInterval(loadStatus, 10000);
 loadDashboard(false);   // the dashboard is the landing page

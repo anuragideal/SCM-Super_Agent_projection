@@ -18,6 +18,10 @@ from scm_agents.core.models import AgentRequest, AgentResponse, Level, Severity
 SEVERITY_ORDER = {s.value: s.rank for s in Severity}
 
 
+#: Most rows kept in each drill-down list on the dashboard.
+DETAIL_ROW_LIMIT = 1000
+
+
 def _df(resp: AgentResponse) -> pd.DataFrame:
     rows = []
     for a in resp.anomalies:
@@ -110,6 +114,7 @@ async def build_snapshot(runtime, reason_with_llm: bool = True, top_n: int = 10,
         p = proj[proj.dc_id == dc]
         scorecard.append({
             "dc_id": dc,
+            "name": dict(zip(locs.location_id, locs.location_name)).get(dc) if "location_name" in locs else None,
             "region": region.get(dc),
             "stores": int(p.location_id.nunique()),
             "in_stock_rate": round(float((p.available > 0).mean()), 4) if len(p) else None,
@@ -139,6 +144,45 @@ async def build_snapshot(runtime, reason_with_llm: bool = True, top_n: int = 10,
     else:
         top_actions, by_theme = [], []
 
+    # ---------------------------------------------------------------- drill-down lists behind each number
+    names = dict(zip(locs.location_id, locs.location_name)) if "location_name" in locs else {}
+
+    def listing(df: pd.DataFrame, cols: dict[str, str], dc_of=None) -> list[dict[str, Any]]:
+        """Rows behind a number: item, location, its DC and the columns that explain it (largest first)."""
+        if df is None or df.empty:
+            return []
+        out = df.copy()
+        out["dc_id"] = out.location_id.map(dc_of) if dc_of is not None else out.location_id.map(store_dc)
+        keep = {"item_id": "item_id", "location_id": "location_id", "dc_id": "dc_id", **cols}
+        out = out[[c for c in keep if c in out.columns]].rename(columns=keep)
+        out.insert(2, "location_name", out.location_id.map(names) if names else None)
+        recs = out.head(DETAIL_ROW_LIMIT).to_dict("records")
+        return [{k: (None if not isinstance(v, (list, dict)) and pd.isna(v) else v) for k, v in r.items()} for r in recs]
+
+    inbound = set(zip(rule(inv, "stockout_with_inbound").item_id, rule(inv, "stockout_with_inbound").location_id)) \
+        if not inv.empty else set()
+    oos = oos_now.assign(stock_on_the_way=[(i, l) in inbound for i, l in zip(oos_now.item_id, oos_now.location_id)])
+    msg = {"severity": "severity", "message": "finding"}
+    details = {
+        "out_of_stock_now": {"title": "Out of stock now", "rows": listing(
+            oos.sort_values("avg_daily_demand", ascending=False),
+            {"on_hand": "on_hand", "allocated": "allocated", "avg_daily_demand": "avg_daily_demand",
+             "stock_on_the_way": "stock_on_the_way"})},
+        "projected_stockouts": {"title": "Projected stockouts", "rows": listing(
+            projected.sort_values("m_projected_stockout_day") if not projected.empty else projected,
+            {**msg, "m_projected_stockout_date": "runs_out_on", "m_projected_units_short": "units_short"})},
+        "overdue_shipments": {"title": "Overdue shipments", "rows": listing(
+            overdue, {**msg, "m_overdue_in_transit_qty": "overdue_units"})},
+        "overstock": {"title": "Overstock", "rows": listing(
+            overstock, {**msg, "m_on_hand": "on_hand", "m_avg_daily_demand": "avg_daily_demand"})},
+        "safety_stock_issues": {"title": "Safety stock issues", "rows": listing(
+            rule(ss, "safety_stock_too_low", "below_safety_stock"), {**msg, "rule": "issue"})},
+        "dc_store_imbalances": {"title": "DC-store imbalance", "rows": listing(
+            rule(inv_dc, "dc_store_imbalance"), msg, dc_of=lambda x: x)},
+    }
+    for d in details.values():
+        d["limit"] = DETAIL_ROW_LIMIT
+
     summaries = {k: r.summary for k, r in results.items()}
     errors = sorted({e for r in results.values() for e in r.errors})
     return {
@@ -150,6 +194,7 @@ async def build_snapshot(runtime, reason_with_llm: bool = True, top_n: int = 10,
         "outlook": outlook,
         "scorecard": scorecard,
         "top_actions": top_actions,
+        "details": details,
         "issues_by_theme": by_theme,
         "agent_summaries": summaries,
         "errors": errors,

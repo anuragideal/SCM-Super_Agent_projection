@@ -39,11 +39,52 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .chip i{font-style:normal}.sev-critical i,.st-critical i{color:var(--critical)}.sev-high i,.st-serious i{color:var(--serious)}
 .sev-medium i,.st-warning i{color:var(--warning)}.sev-low i,.st-good i{color:var(--good)}
 .small{color:var(--text-secondary);font-size:12px}
+.link{cursor:pointer}.kpi.link:hover{border-color:var(--series-1)}
+.kpi.link .value{color:var(--series-1)}td.link{color:var(--series-1);text-decoration:underline;text-underline-offset:2px}
+td.link:hover{color:var(--series-1-hover)}.kpi .go{float:right;color:var(--series-1);font-size:12px}
+#drill{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;z-index:10;align-items:flex-start;justify-content:center;padding:40px 16px}
+#drill .box{background:var(--surface-1);border:1px solid var(--border);border-radius:12px;max-width:1100px;width:100%;
+max-height:calc(100vh - 80px);display:flex;flex-direction:column;box-shadow:0 10px 40px rgba(0,0,0,.25)}
+#drill .head{display:flex;gap:12px;align-items:center;padding:14px 18px;border-bottom:1px solid var(--border)}
+#drill .head h2{margin:0;flex:1}#drill .body{overflow:auto;padding:0 18px 14px}
+#drill button{font:inherit;border:1px solid var(--border);background:var(--surface-1);color:var(--text-primary);border-radius:8px;padding:5px 12px;cursor:pointer}
+#drill thead th{position:sticky;top:0;background:var(--surface-1)}
+a.item{color:var(--series-1);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
 #tip{position:fixed;pointer-events:none;background:var(--surface-1);color:var(--text-primary);border:1px solid var(--border);
 border-radius:6px;padding:6px 8px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.15);display:none;z-index:5}
 """
 
 JS = """
+const DATA=JSON.parse(document.getElementById('snapshot-data').textContent);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const LABEL={item_id:'Item',location_id:'Location',location_name:'Name',dc_id:'DC',severity:'Severity',finding:'Finding',
+ on_hand:'On hand',allocated:'Allocated',avg_daily_demand:'Avg daily demand',stock_on_the_way:'Stock on the way',
+ runs_out_on:'Runs out on',units_short:'Units short',overdue_units:'Overdue units',issue:'Issue'};
+const NUM=new Set(['on_hand','allocated','avg_daily_demand','units_short','overdue_units']);
+let current=null;
+function fmt(k,v){if(v===null||v===undefined||v==='')return '–';if(v===true)return 'yes';if(v===false)return 'no';
+ if(NUM.has(k)&&typeof v==='number')return Number.isInteger(v)?v.toLocaleString():v.toLocaleString(undefined,{maximumFractionDigits:1});
+ if(k==='issue')return esc(String(v).replace(/_/g,' '));return esc(v);}
+function question(r){const at=r.location_id?(r.location_id===r.dc_id?` at DC ${r.location_id}`:` at store ${r.location_id}`):'';
+ return `What is the stock level of item ${r.item_id}${at}?`;}
+function openDrill(key,dc){const d=(DATA.details||{})[key];if(!d)return;
+ let rows=d.rows;if(dc)rows=rows.filter(r=>r.dc_id===dc);
+ const cols=rows.length?Object.keys(rows[0]).filter(c=>c!=='dc_id'||!dc).filter(c=>rows.some(r=>r[c]!==null&&r[c]!==undefined)):[];
+ current={rows,cols,name:key+(dc?'_dc'+dc:'')};
+ document.getElementById('drillTitle').textContent=d.title+(dc?' · DC '+dc:'')+` (${rows.length}${d.rows.length>=d.limit?'+':''})`;
+ const inChat=window.parent!==window;
+ document.getElementById('drillBody').innerHTML=rows.length?`<table><thead><tr>${cols.map(c=>`<th class="${NUM.has(c)?'num':''}">${esc(LABEL[c]||c)}</th>`).join('')}</tr></thead><tbody>`+
+  rows.map((r,i)=>`<tr>${cols.map(c=>`<td class="${NUM.has(c)?'num':''}">${c==='item_id'&&inChat?`<a class="item" data-i="${i}" title="Ask the chat about this item">${fmt(c,r[c])}</a>`:fmt(c,r[c])}</td>`).join('')}</tr>`).join('')+
+  `</tbody></table>`+(d.rows.length>=d.limit?`<p class="small">Showing the first ${d.limit} rows.</p>`:''):'<p class="small" style="padding:14px 0">Nothing here.</p>';
+ document.querySelectorAll('#drillBody a.item').forEach(a=>a.onclick=()=>window.parent.postMessage({scmAsk:question(rows[+a.dataset.i])},'*'));
+ document.getElementById('drill').style.display='flex';}
+function closeDrill(){document.getElementById('drill').style.display='none';}
+function downloadCsv(){if(!current)return;const q=v=>{v=v??'';v=String(v);return /[",\\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+ const csv=[current.cols.join(','),...current.rows.map(r=>current.cols.map(c=>q(r[c])).join(','))].join('\\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download=current.name+'.csv';a.click();}
+document.querySelectorAll('[data-detail]').forEach(el=>el.addEventListener('click',()=>openDrill(el.dataset.detail,el.dataset.dc)));
+document.getElementById('drill').addEventListener('click',e=>{if(e.target.id==='drill')closeDrill()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrill()});
 const tip=document.getElementById('tip');
 document.querySelectorAll('[data-tip]').forEach(el=>{
  el.addEventListener('mousemove',e=>{tip.textContent=el.dataset.tip;tip.style.display='block';
@@ -128,23 +169,44 @@ def _theme_chart(themes: list[dict[str, Any]], limit: int = 10) -> str:
 def render_leadership_html(snapshot: dict[str, Any], summary: str, title: str = "Supply chain health") -> str:
     k = snapshot["kpis"]
     kpis = [
-        ("Store in-stock rate", f"{k['in_stock_rate']:.1%}", f"{k['item_store_combinations']:,} item-store combinations"),
-        ("Out of stock now", f"{k['out_of_stock_now']}", f"{k['out_of_stock_with_inbound']} have stock on the way"),
-        ("Projected stockouts", f"{k['projected_stockouts']}", f"{k['projected_stockouts_act_now']} need action today"),
+        ("Store in-stock rate", f"{k['in_stock_rate']:.1%}", f"{k['item_store_combinations']:,} item-store combinations",
+         "out_of_stock_now"),
+        ("Out of stock now", f"{k['out_of_stock_now']}", f"{k['out_of_stock_with_inbound']} have stock on the way",
+         "out_of_stock_now"),
+        ("Projected stockouts", f"{k['projected_stockouts']}", f"{k['projected_stockouts_act_now']} need action today",
+         "projected_stockouts"),
         ("Projected units short", f"{k['projected_units_short']:,.0f}",
-         f"across projected stockouts, next {snapshot['horizon_days']} days"),
-        ("Units in overdue shipments", f"{k['overdue_shipment_units']:,}", "past ETA, not received"),
-        ("Excess units above 60 days", f"{k['overstock_units_above_60d']:,}", f"{k['overstock_positions']} overstocked positions"),
+         f"across projected stockouts, next {snapshot['horizon_days']} days", "projected_stockouts"),
+        ("Units in overdue shipments", f"{k['overdue_shipment_units']:,}", "past ETA, not received", "overdue_shipments"),
+        ("Excess units above 60 days", f"{k['overstock_units_above_60d']:,}", f"{k['overstock_positions']} overstocked positions",
+         "overstock"),
     ]
-    tiles = "".join(f'<div class="kpi"><div class="label">{_e(a)}</div><div class="value">{_e(b)}</div>'
-                    f'<div class="sub">{_e(c)}</div></div>' for a, b, c in kpis)
+    details = snapshot.get("details") or {}
+
+    def tile(label: str, value: str, sub: str, key: str) -> str:
+        if key in details:
+            return (f'<div class="kpi link" data-detail="{key}" role="button" tabindex="0" title="Show the items">'
+                    f'<span class="go">List &rsaquo;</span><div class="label">{_e(label)}</div><div class="value">{_e(value)}</div>'
+                    f'<div class="sub">{_e(sub)}</div></div>')
+        return f'<div class="kpi"><div class="label">{_e(label)}</div><div class="value">{_e(value)}</div><div class="sub">{_e(sub)}</div></div>'
+
+    tiles = "".join(tile(*x) for x in kpis)
+
+    def cell(value: Any, key: str, dc: Any) -> str:
+        if key in details and value:
+            return (f"<td class='num link' data-detail='{key}' data-dc='{_e(dc)}' title='Show the items'>{_e(value)}</td>")
+        return f"<td class='num'>{_e(value)}</td>"
 
     sc_rows = "".join(
-        f"<tr><td><b>{_e(r['dc_id'])}</b> <span class='small'>{_e(r['region'])}</span></td>"
+        f"<tr><td><b>{_e(r.get('name') or r['dc_id'])}</b> <span class='small'>"
+        f"{_e(r['dc_id']) + ' &middot; ' if r.get('name') else ''}{_e(r['region'])}</span></td>"
         f"<td class='num'>{r['stores']}</td><td class='num'>{(r['in_stock_rate'] or 0):.1%}</td><td>{_status(r['in_stock_rate'])}</td>"
-        f"<td class='num'>{r['out_of_stock_now']}</td><td class='num'>{r['projected_stockouts']}</td>"
-        f"<td class='num'>{r['overdue_shipments']}</td><td class='num'>{r['dc_store_imbalances']}</td>"
-        f"<td class='num'>{r['safety_stock_issues']}</td><td class='num'>{r['overstock']}</td></tr>"
+        + cell(r['out_of_stock_now'], "out_of_stock_now", r['dc_id'])
+        + cell(r['projected_stockouts'], "projected_stockouts", r['dc_id'])
+        + cell(r['overdue_shipments'], "overdue_shipments", r['dc_id'])
+        + cell(r['dc_store_imbalances'], "dc_store_imbalances", r['dc_id'])
+        + cell(r['safety_stock_issues'], "safety_stock_issues", r['dc_id'])
+        + cell(r['overstock'], "overstock", r['dc_id']) + "</tr>"
         for r in snapshot["scorecard"]
     )
     act_rows = "".join(
@@ -158,7 +220,8 @@ def render_leadership_html(snapshot: dict[str, Any], summary: str, title: str = 
     errors = ""
     if snapshot.get("errors"):
         errors = f'<p class="small">Notes: {_e("; ".join(snapshot["errors"]))}</p>'
-    data_json = html.escape(json.dumps(snapshot, default=str))
+    # raw JSON inside <script type="application/json">: only "</" has to be escaped
+    data_json = json.dumps(snapshot, default=str).replace("</", "<\\/")
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{_e(title)}</title>
@@ -183,11 +246,14 @@ generated {_e(snapshot['generated_at'])} by the SCM super agent</div>
 <th class="num">Out now</th><th class="num">Projected out</th><th class="num">Overdue shipments</th>
 <th class="num">DC-store imbalance</th><th class="num">Safety stock issues</th><th class="num">Overstock</th></tr></thead>
 <tbody>{sc_rows}</tbody></table>
-<p class="small">Status: on target at 97% in-stock or better, watch from 93% to 97%, below target under 93%.</p></div>
+<p class="small">Click a blue number to see the items behind it. Status: on target at 97% in-stock or better, watch from 93% to 97%, below target under 93%.</p></div>
 <div class="card"><h2>Top actions</h2>
 <table><thead><tr><th>Severity</th><th>Item / location</th><th>Finding</th><th>Likely cause</th><th>Recommended action</th></tr></thead>
 <tbody>{act_rows}</tbody></table></div>
 <p class="small">How each number is calculated: see docs/how-it-works.md, section "Leadership view".</p>{errors}
 </div><div id="tip"></div>
+<div id="drill"><div class="box"><div class="head"><h2 id="drillTitle"></h2>
+<button onclick="downloadCsv()">Download CSV</button><button onclick="closeDrill()">Close</button></div>
+<div class="body" id="drillBody"></div></div></div>
 <script type="application/json" id="snapshot-data">{data_json}</script>
 <script>{JS}</script></body></html>"""

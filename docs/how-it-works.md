@@ -232,6 +232,8 @@ It then rolls the results up as follows.
 | Top actions | The most severe problems, ranked by severity and then projected units short, with at most 3 of the same kind so the list stays varied. |
 | Executive summary | Written by the AI from the snapshot when it is enabled. Otherwise it is a fixed template that fills in the same numbers. |
 
+**Click to see the items.** Every blue number on the dashboard is a link. Clicking a tile, or a number in the DC scorecard, opens the list of item-locations behind it: item, store or DC, its name, its DC and the figures that explain it. A scorecard number shows only that DC's rows. "Download CSV" saves the list. Clicking an item id opens the Chat tab and asks for that item's stock level at that location. Each list keeps up to 1,000 rows.
+
 The system finds out-of-stocks and projected stockouts but does not put a money value on them. No price or cost data is read, and the item master does not need a cost column. Every figure on the dashboard is a count of item-locations or a number of units.
 
 ---
