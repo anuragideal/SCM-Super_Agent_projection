@@ -25,7 +25,8 @@ def config(data_dir):
     return load_config(
         overrides={
             "llm": {"enabled": False, "extra": {}},
-            "data_source": {"synthetic": {"path": str(data_dir), "as_of_date": AS_OF.isoformat(), "regenerate": True}},
+            "data_source": {"synthetic": {"path": str(data_dir), "as_of_date": AS_OF.isoformat(), "regenerate": True,
+                                           "n_dcs": 3}},  # tests were written against 3 DCs
         },
         environ={},
     )

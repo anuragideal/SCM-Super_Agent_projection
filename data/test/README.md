@@ -19,12 +19,22 @@ Each file here holds one example row so you can see the format. Replace the file
 | File | Columns (exact names) |
 |---|---|
 | `items.csv` | item_id, item_name, category, vendor_lead_time_days, **chamber** (optional, e.g. Ambient, Chilled, Frozen) |
-| `locations.csv` | location_id, location_type (`store` or `dc`), parent_dc_id (blank for DCs), region |
+| `locations.csv` | location_id, location_type (`store` or `dc`), parent_dc_id (blank for DCs), region, **location_name**, **latitude**, **longitude** (last three optional) |
 | `inventory_snapshot.csv` | snapshot_date, item_id, location_id, on_hand, allocated, on_order |
 | `in_transit.csv` | shipment_id, item_id, origin_id, destination_id, qty, ship_date, expected_arrival_date, status (`in_transit` or `delivered`) |
 | `sales_history.csv` | date, item_id, location_id, units |
 | `forecast.csv` | date, item_id, location_id, forecast_units |
 | `safety_stock.csv` | item_id, location_id, **date** (optional), service_level (0-1), safety_stock_units, lead_time_days, lead_time_std_days |
+
+## Map columns (optional in `locations.csv`)
+
+- `location_name` is shown on the map and in the tables, e.g. "Chicago DC".
+- `latitude` and `longitude` place the DC or store on the USA map, in decimal degrees (Chicago is
+  41.88, -87.63; longitude is negative in the US).
+- Without coordinates, a location is still shown, near the middle of its region, with a dashed outline.
+  This works when `region` is North, South, East, West, Central, Northeast, Southeast, Southwest,
+  Northwest or Midwest. Other region names still get a filter button, but those locations are only
+  listed beside the map, not drawn on it.
 
 ## Chamber (optional column in `items.csv`)
 

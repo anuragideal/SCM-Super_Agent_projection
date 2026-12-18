@@ -59,3 +59,11 @@ async def test_stockout_suppressed_by_negative_on_hand(config, source):
 async def test_item_level_has_no_safety_stock_noise(config, source):
     resp = await _run(config, source, "safety_stock", AgentRequest(level=Level.ITEM))
     assert resp.anomalies == []
+
+
+async def test_inventory_finds_dc_stockouts(config, source, planted):
+    resp = await _run(config, source, "inventory", AgentRequest(level=Level.ITEM_DC))
+    want = planted[planted.rule == "dc_stockout"]
+    assert len(want)
+    found = {(a.item_id, a.location_id) for a in resp.anomalies if a.rule in ("stockout", "stockout_with_inbound")}
+    assert all((r.item_id, r.location_id) in found for r in want.itertuples())

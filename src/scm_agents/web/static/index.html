@@ -121,6 +121,32 @@ tr.detail td { background: var(--soft); }
 .dash { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .dash-bar { display: flex; gap: 12px; align-items: center; padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--panel); color: var(--muted); }
 .dash iframe { flex: 1; border: 0; width: 100%; background: var(--bg); }
+.map-wrap { flex: 1; display: flex; min-height: 0; }
+.map-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.map-bar { display: flex; gap: 8px; align-items: center; padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+.chip { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+.chip.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.legend { display: flex; gap: 14px; color: var(--muted); font-size: 12px; align-items: center; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+.map-box { flex: 1; position: relative; min-height: 0; }
+#usMap { width: 100%; height: 100%; display: block; }
+#usMap .state { fill: var(--soft); stroke: none; }
+#usMap .borders { fill: none; stroke: var(--line); stroke-linejoin: round; }
+#usMap .link { stroke: var(--muted); stroke-opacity: .35; }
+#usMap .loc { cursor: pointer; stroke: var(--panel); }
+#usMap .loc.approx { stroke-dasharray: 2 2; stroke: var(--muted); }
+#usMap .dim { opacity: .18; }
+#usMap .lbl { font-size: 12px; fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; pointer-events: none; }
+.s-red { fill: var(--crit); } .s-amber { fill: var(--high); } .s-green { fill: var(--low); }
+.tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; box-shadow: var(--shadow); font-size: 12px; display: none; max-width: 260px; }
+.map-side { width: 380px; border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 14px 16px; }
+.map-side h3 { margin: 0 0 4px; font-size: 16px; }
+.map-side .note { color: var(--muted); font-size: 12px; margin-top: 10px; }
+.map-side h4 { margin: 16px 0 6px; font-size: 13px; color: var(--muted); }
+.badge { display: inline-block; border-radius: 6px; padding: 1px 8px; font-size: 12px; font-weight: 600; }
+.b-red { background: var(--crit-bg); color: var(--crit); } .b-amber { background: var(--high-bg); color: var(--high); } .b-green { background: var(--low-bg); color: var(--low); }
+.map-side table td, .map-side table th { padding: 4px 6px; }
+.map-side tr.click { cursor: pointer; } .map-side tr.click:hover td { background: var(--soft); }
 @media (max-width: 800px) { aside { display: none; } .msg.user .bubble { max-width: 90%; } }
 </style>
 </head>
@@ -130,6 +156,7 @@ tr.detail td { background: var(--soft); }
   <nav class="tabs">
     <button class="tab active" data-view="chat">Chat</button>
     <button class="tab" data-view="dash">Leadership dashboard</button>
+    <button class="tab" data-view="map">Stock map</button>
   </nav>
   <div class="spacer"></div>
   <label class="switch" id="llmSwitch" title="Ask the AI model to explain each finding">
@@ -185,6 +212,28 @@ tr.detail td { background: var(--soft); }
       <iframe id="dashFrame" title="Leadership dashboard"></iframe>
     </div>
   </section>
+  <section class="view" id="view-map">
+    <div class="map-wrap">
+      <div class="map-main">
+        <div class="map-bar">
+          <span style="color:var(--muted)">Geography</span>
+          <div id="regionChips" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+          <div class="spacer"></div>
+          <div class="legend">
+            <span><i class="s-red" style="background:var(--crit)"></i>Out of stock or runs out before an order can arrive</span>
+            <span><i style="background:var(--high)"></i>Runs out soon</span>
+            <span><i style="background:var(--low)"></i>OK</span>
+          </div>
+          <button class="btn" id="mapRefresh">Refresh</button>
+        </div>
+        <div class="map-box">
+          <svg id="usMap" viewBox="0 0 975 610" role="img" aria-label="Map of DCs and stores coloured by stock status"></svg>
+          <div class="tip" id="mapTip"></div>
+        </div>
+      </div>
+      <div class="map-side" id="mapSide"><div class="note">Loading the map…</div></div>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -202,6 +251,7 @@ document.querySelectorAll(".tab").forEach((t) => t.onclick = () => {
   document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x === t));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + t.dataset.view));
   if (t.dataset.view === "dash" && !$("#dashFrame").src) loadDashboard(false);
+  if (t.dataset.view === "map" && !MAP.data) loadMap(false);
 });
 
 // ---------------------------------------------------------------- info + status
@@ -450,6 +500,219 @@ function loadDashboard(refresh) {
 }
 $("#dashRefresh").onclick = () => loadDashboard(true);
 $("#dashLlm").onchange = () => loadDashboard(false);
+
+
+// ---------------------------------------------------------------- stock map
+// Albers USA projection (lower 48 + Alaska/Hawaii insets), same as the bundled us-states.json shapes.
+function conicProj(rotate, center, parallels, k, tx, ty) {
+  const R = Math.PI / 180, p0 = parallels[0] * R, p1 = parallels[1] * R;
+  const s0 = Math.sin(p0), n = (s0 + Math.sin(p1)) / 2, c = 1 + s0 * (2 * n - s0), r0 = Math.sqrt(c) / n;
+  const raw = (l, p) => { const r = Math.sqrt(c - 2 * n * Math.sin(p)) / n; return [r * Math.sin(l * n), r0 - r * Math.cos(l * n)]; };
+  const [cx, cy] = raw(center[0] * R, center[1] * R);
+  return (lon, lat) => { let l = lon + rotate; l = ((l + 180) % 360 + 360) % 360 - 180;
+    const [x, y] = raw(l * R, lat * R); return [tx + k * (x - cx), ty - k * (y - cy)]; };
+}
+const project = (() => {
+  const k = 1300, x = 487.5, y = 305;
+  const l48 = conicProj(96, [-0.6, 38.7], [29.5, 45.5], k, x, y);
+  const ak = conicProj(154, [-2, 58.5], [55, 65], k * 0.35, x - 0.307 * k, y + 0.201 * k);
+  const hi = conicProj(157, [-3, 19.9], [8, 18], k, x - 0.205 * k, y + 0.212 * k);
+  return (lon, lat) => lat > 50 && lon < -129 ? ak(lon, lat) : lat < 23.5 && lon < -150 ? hi(lon, lat) : l48(lon, lat);
+})();
+// where to put a location that has no latitude/longitude: near the middle of its region (approximate)
+const REGION_ANCHOR = {north: [-89, 43.5], northeast: [-73.5, 42.5], east: [-76.5, 40.5], southeast: [-83, 32.5],
+  south: [-92, 32], southwest: [-110, 33.5], west: [-119, 38.5], northwest: [-120, 45.5], central: [-96, 39],
+  midwest: [-90, 41.5], mountain: [-108, 40.5], pacific: [-121, 40]};
+const MAP = {geo: null, data: null, region: "All", dc: null, store: null, vb: [0, 0, 975, 610]};
+const NS = "http://www.w3.org/2000/svg";
+const STATUS_TEXT = {red: "Out of stock / critical", amber: "Runs out soon", green: "OK"};
+const ITEM_STATUS = {out: "Out of stock now", critical: "Runs out before an order can arrive", at_risk: "Runs out soon"};
+
+function placeAll(data) {
+  const byRegion = {};
+  for (const dc of data.dcs) (byRegion[dc.region] = byRegion[dc.region] || []).push(dc);
+  for (const [region, dcs] of Object.entries(byRegion)) {
+    const anchor = REGION_ANCHOR[String(region).toLowerCase().replace(/[^a-z]/g, "")];
+    dcs.forEach((dc, i) => {
+      if (dc.latitude != null && dc.longitude != null) { dc.xy = project(dc.longitude, dc.latitude); dc.approx = false; }
+      else if (anchor) { const a = project(...anchor), ang = (2 * Math.PI * i) / dcs.length;
+        dc.xy = dcs.length > 1 ? [a[0] + 45 * Math.cos(ang), a[1] + 45 * Math.sin(ang)] : a; dc.approx = true; }
+      else dc.xy = null;
+      dc.stores.forEach((s, j) => {
+        if (s.latitude != null && s.longitude != null) { s.xy = project(s.longitude, s.latitude); s.approx = false; }
+        else if (dc.xy) { const ang = (2 * Math.PI * j) / Math.max(1, dc.stores.length);
+          s.xy = [dc.xy[0] + 28 * Math.cos(ang), dc.xy[1] + 28 * Math.sin(ang)]; s.approx = true; }
+        else s.xy = null;
+      });
+    });
+  }
+}
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+function fitBox(points, pad) {
+  if (!points.length) return [0, 0, 975, 610];
+  const xs = points.map((p) => p[0]), ys = points.map((p) => p[1]);
+  let x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
+  let w = Math.max(x1 - x0, 160), h = Math.max(y1 - y0, 100);
+  if (w / h > 975 / 610) h = w * 610 / 975; else w = h * 975 / 610;   // keep the map's shape
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  return [cx - w / 2, cy - h / 2, w, h];
+}
+
+function animateTo(target) {
+  const from = MAP.vb.slice(), t0 = performance.now(), dur = 450;
+  const step = (now) => {
+    const t = Math.min(1, (now - t0) / dur), e = t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    MAP.vb = from.map((v, i) => v + (target[i] - v) * e);
+    $("#usMap").setAttribute("viewBox", MAP.vb.join(" "));
+    drawMarkers();
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function visibleDcs() { return MAP.data.dcs.filter((d) => MAP.region === "All" || d.region === MAP.region); }
+
+function zoomForState() {
+  if (MAP.dc) { const pts = [MAP.dc.xy, ...MAP.dc.stores.map((s) => s.xy)].filter(Boolean); return fitBox(pts, 40); }
+  if (MAP.region === "All") return [0, 0, 975, 610];
+  const pts = visibleDcs().flatMap((d) => [d.xy, ...d.stores.map((s) => s.xy)]).filter(Boolean);
+  return fitBox(pts, 50);
+}
+
+function drawBase() {
+  const svg = $("#usMap"); svg.innerHTML = "";
+  const g = el("g", {id: "states"}, svg);
+  for (const s of MAP.geo.states) { const p = el("path", {d: s.d, class: "state"}, g); el("title", {}, p).textContent = s.name; }
+  el("path", {d: MAP.geo.borders, class: "borders", id: "borders"}, svg);
+  el("g", {id: "markers"}, svg);
+}
+
+function tip(evt, html) {
+  const t = $("#mapTip"), box = $(".map-box").getBoundingClientRect();
+  if (!html) { t.style.display = "none"; return; }
+  t.innerHTML = html; t.style.display = "block";
+  const x = evt.clientX - box.left + 14, y = evt.clientY - box.top + 14;
+  t.style.left = Math.min(x, box.width - t.offsetWidth - 8) + "px"; t.style.top = Math.min(y, box.height - t.offsetHeight - 8) + "px";
+}
+const locName = (l, kind) => esc(l.name || `${kind} ${l.location_id}`) + (l.name ? ` <span class="mono">(${esc(l.location_id)})</span>` : "");
+function tipHtml(l, kind) {
+  const counts = [l.out_of_stock && `${l.out_of_stock} out of stock`, l.critical && `${l.critical} run out before an order can arrive`,
+    l.at_risk && `${l.at_risk} run out soon`].filter(Boolean).join("<br>") || "No items running out";
+  const extra = kind === "DC" ? `<br>Stores: ${l.stores_red} red, ${l.stores_amber} amber of ${l.stores.length}` : "";
+  return `<b>${locName(l, kind)}</b> · ${esc(kind)}<br><span class="badge b-${l.status}">${STATUS_TEXT[l.status]}</span><br>${counts}${extra}`
+    + (l.approx ? "<br><i>Approximate position (no latitude/longitude in the location file)</i>" : "");
+}
+
+function drawMarkers() {
+  if (!MAP.data) return;
+  const g = $("#markers"); g.innerHTML = "";
+  const z = MAP.vb[2] / 975;               // keep markers the same size on screen while zoomed
+  $("#borders").setAttribute("stroke-width", 1 * z);
+  const shown = new Set(visibleDcs());
+  const marker = (l, kind, r, dim, onClick) => {
+    if (!l.xy) return;
+    const c = el("circle", {cx: l.xy[0], cy: l.xy[1], r: r * z, "stroke-width": 1.5 * z,
+      class: `loc s-${l.status}${l.approx ? " approx" : ""}${dim ? " dim" : ""}`}, g);
+    c.addEventListener("mousemove", (e) => tip(e, tipHtml(l, kind)));
+    c.addEventListener("mouseleave", (e) => tip(e, null));
+    c.addEventListener("click", (e) => { e.stopPropagation(); tip(e, null); onClick(); });
+  };
+  if (MAP.dc) {
+    const dc = MAP.dc;
+    for (const s of dc.stores) if (s.xy && dc.xy) el("line", {x1: dc.xy[0], y1: dc.xy[1], x2: s.xy[0], y2: s.xy[1], class: "link", "stroke-width": z}, g);
+    for (const s of [...dc.stores].reverse()) {
+      marker(s, "Store", MAP.store === s ? 9 : 7, false, () => { MAP.store = s; renderSide(); drawMarkers(); });
+      if (s.xy) el("text", {x: s.xy[0] + 10 * z, y: s.xy[1] + 4 * z, class: "lbl", style: `font-size:${11 * z}px;stroke-width:${3 * z}px`}, g).textContent = s.name || s.location_id;
+    }
+    el("rect", {x: dc.xy[0] - 11 * z, y: dc.xy[1] - 11 * z, width: 22 * z, height: 22 * z, rx: 4 * z, class: `loc s-${dc.status}`, "stroke-width": 2 * z}, g)
+      .addEventListener("click", () => { MAP.store = null; renderSide(); drawMarkers(); });
+    el("text", {x: dc.xy[0] + 15 * z, y: dc.xy[1] - 12 * z, class: "lbl", style: `font-weight:600;font-size:${13 * z}px;stroke-width:${3 * z}px`}, g).textContent = dc.name || "DC " + dc.location_id;
+    return;
+  }
+  for (const dc of MAP.data.dcs) {   // DCs only; drill in to see stores
+    const dim = !shown.has(dc);
+    marker(dc, "DC", dc.status === "red" ? 11 : 9, dim, () => drill(dc));
+    if (dc.xy && !dim) el("text", {x: dc.xy[0] + 14 * z, y: dc.xy[1] + 4 * z, class: "lbl", style: `font-size:${12 * z}px;stroke-width:${3 * z}px`}, g).textContent = dc.name || "DC " + dc.location_id;
+  }
+}
+
+function drill(dc) { MAP.dc = dc; MAP.store = null; renderSide(); animateTo(zoomForState()); }
+function back() { MAP.dc = null; MAP.store = null; renderSide(); animateTo(zoomForState()); }
+
+function itemsTable(items) {
+  if (!items.length) return `<div class="note">No items running out here.</div>`;
+  return `<div class="tbl-wrap"><table><thead><tr><th>Item</th><th>Status</th><th class="num">Available</th><th>Runs out</th></tr></thead><tbody>
+    ${items.map((i) => `<tr><td class="mono">${esc(i.item_id)}</td><td>${esc(ITEM_STATUS[i.status] || i.status)}</td>
+      <td class="num">${i.on_hand == null ? "–" : Math.max(0, i.on_hand - (i.allocated || 0))}</td>
+      <td>${i.status === "out" ? "now" : i.projected_stockout_date ? esc(i.projected_stockout_date) + ` (day ${i.projected_stockout_day})` : "–"}</td></tr>`).join("")}
+  </tbody></table></div>`;
+}
+
+function renderSide() {
+  const side = $("#mapSide"), d = MAP.data;
+  const noXY = d.dcs.flatMap((dc) => [dc, ...dc.stores]).filter((l) => !l.xy);
+  const missing = noXY.length ? `<h4>Not on the map</h4><div class="note">${noXY.length} location(s) have no latitude/longitude and a region the map doesn't know: ${noXY.slice(0, 20).map((l) => esc(l.location_id)).join(", ")}.</div>` : "";
+  if (MAP.dc) {
+    const dc = MAP.dc, s = MAP.store;
+    side.innerHTML = `<button class="btn" id="mapBack">← All DCs</button>
+      <h3 style="margin-top:12px">${locName(dc, "DC")}</h3>
+      <div><span class="badge b-${dc.status}">${STATUS_TEXT[dc.status]}</span> · ${esc(dc.region)}${dc.approx ? " · approximate position" : ""}</div>
+      ${s ? `<h4>Store ${locName(s, "Store")} · <span class="badge b-${s.status}">${STATUS_TEXT[s.status]}</span></h4>${itemsTable(s.problem_items)}` : ""}
+      <h4>Stores (${dc.stores_red} red, ${dc.stores_amber} amber, ${dc.stores.length} in all)</h4>
+      <div class="tbl-wrap"><table><thead><tr><th>Store</th><th>Status</th><th class="num">Out</th><th class="num">Critical</th><th class="num">Soon</th></tr></thead><tbody>
+      ${dc.stores.map((x, i) => `<tr class="click" data-i="${i}"><td>${locName(x, "Store")}</td><td><span class="badge b-${x.status}">${x.status}</span></td>
+        <td class="num">${x.out_of_stock}</td><td class="num">${x.critical}</td><td class="num">${x.at_risk}</td></tr>`).join("")}</tbody></table></div>
+      <h4>Items running out at the DC</h4>${itemsTable(dc.problem_items)}`;
+    $("#mapBack").onclick = back;
+    side.querySelectorAll("tr.click").forEach((tr) => tr.onclick = () => { MAP.store = dc.stores[+tr.dataset.i]; renderSide(); drawMarkers(); });
+    return;
+  }
+  const dcs = visibleDcs();
+  const red = dcs.filter((x) => x.status === "red").length;
+  side.innerHTML = `<h3>${MAP.region === "All" ? "All geographies" : esc(MAP.region)}</h3>
+    <div class="note" style="margin:4px 0 0">${red} of ${dcs.length} DCs running out of stock. Click a DC to see its stores.</div>
+    <div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th>DC</th><th>Status</th><th class="num">Items out</th><th class="num">Red stores</th></tr></thead><tbody>
+    ${dcs.slice().sort((a, b) => ({red: 0, amber: 1, green: 2})[a.status] - ({red: 0, amber: 1, green: 2})[b.status])
+      .map((x) => `<tr class="click" data-id="${esc(x.location_id)}"><td>${locName(x, "DC")}<br><span class="note" style="margin:0">${esc(x.region)}</span></td>
+      <td><span class="badge b-${x.status}">${x.status}</span></td><td class="num">${x.out_of_stock + x.critical}</td><td class="num">${x.stores_red} / ${x.stores.length}</td></tr>`).join("")}
+    </tbody></table></div>
+    <div class="note">Data as of ${esc(d.data_as_of)}. Red: an item is out of stock now, or will run out within its lead time.
+      Amber: runs out within lead time + ${esc(d.rules.review_buffer_days)} days.</div>${missing}`;
+  side.querySelectorAll("tr.click").forEach((tr) => tr.onclick = () => drill(d.dcs.find((x) => x.location_id === tr.dataset.id)));
+}
+
+function renderChips() {
+  const box = $("#regionChips"); box.innerHTML = "";
+  for (const r of ["All", ...MAP.data.regions]) {
+    const b = document.createElement("button"); b.className = "chip" + (r === MAP.region ? " active" : ""); b.textContent = r;
+    b.onclick = () => { MAP.region = r; MAP.dc = null; MAP.store = null; renderChips(); renderSide(); animateTo(zoomForState()); };
+    box.appendChild(b);
+  }
+}
+
+async function loadMap(refresh) {
+  $("#mapSide").innerHTML = `<div class="thinking"><div class="spin"></div>Checking stock at every DC and store…</div>`;
+  try {
+    if (!MAP.geo) { MAP.geo = await (await fetch("/static/us-states.json")).json(); drawBase(); }
+    const r = await fetch("/api/network" + (refresh ? "?refresh=1" : ""));
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || r.statusText);
+    placeAll(data); MAP.data = data;
+    if (!data.regions.includes(MAP.region)) MAP.region = "All";
+    if (MAP.dc) MAP.dc = data.dcs.find((x) => x.location_id === MAP.dc.location_id) || null;
+    MAP.store = null;
+    renderChips(); renderSide(); animateTo(zoomForState());
+  } catch (e) { $("#mapSide").innerHTML = `<div class="note">${esc(e.message)}</div>`; }
+}
+$("#mapRefresh").onclick = () => loadMap(true);
+$("#usMap").addEventListener("click", () => { if (MAP.dc) back(); });
 
 loadInfo(); loadStatus(); renderHistory();
 setInterval(loadStatus, 10000);

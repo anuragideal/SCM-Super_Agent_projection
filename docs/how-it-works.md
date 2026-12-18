@@ -239,7 +239,7 @@ The system finds out-of-stocks and projected stockouts but does not put a money 
 
 The synthetic data generator builds:
 
-* 40 items (ids 1001 to 1040), 3 DCs (901, 902 and 903) and 18 stores (1 to 18, six per DC),
+* 40 items (ids 1001 to 1040), 4 DCs (901 to 904, one each in North, South, East and West) and 24 stores (1 to 24, six per DC), each with a city name and map position,
 * 120 days of sales with weekly seasonality,
 * forecasts, safety stock settings, today's inventory and shipments on the way.
 
@@ -265,7 +265,22 @@ Things to check in your own files:
 
 ---
 
-## 10. Starting it all with one command
+## 10. Stock map
+
+The **Stock map** tab in the web page shows every DC on a map of the USA.
+
+* **Geography buttons** (All, East, North, South, West, ...) come from the `region` column of the location file. Picking one zooms to that region.
+* **Colours.** For every item at a location the tool runs the same day-by-day projection as the Inventory agent (stock on hand + shipments on the way - forecast demand):
+  * **Red**: some item is out of stock now (nothing available and it sells there), or will run out before a new order could arrive (within its lead time).
+  * **Amber**: some item will run out within its lead time + 2 days (the `review_buffer_days` of the projected stockout rule).
+  * **Green**: nothing is running out.
+* **Drill in.** Click a DC to zoom in on it and its stores. Each store gets the same colours, and the panel on the right lists the stores and the items running out at the DC. Click a store to see its items. "All DCs" goes back.
+* **Where things go.** The map uses `latitude` and `longitude` from the location file. If they are missing, the location is put near the middle of its region and drawn with a dashed outline.
+* The map data is refreshed every 5 minutes (`web.dashboard_cache_seconds`), or when you press Refresh.
+
+The USA outline is bundled with the tool (US Census Bureau boundaries, via the us-atlas project), so the map works without internet access.
+
+## 11. Starting it all with one command
 
 `python main.py` starts a small "supervisor" program. It does this:
 

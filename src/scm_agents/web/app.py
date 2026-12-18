@@ -22,7 +22,7 @@ from typing import Any
 import httpx
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Route
 
 from scm_agents.config import AppConfig
@@ -57,6 +57,8 @@ class WebApp:
         self.runtime_factory = runtime_factory or self._default_runtime
         self._dash: tuple[float, bool, str] | None = None
         self._dash_lock = asyncio.Lock()
+        self._net: tuple[float, dict[str, Any]] | None = None
+        self._net_lock = asyncio.Lock()
         self._http = httpx.AsyncClient(timeout=3)
 
     def _default_runtime(self):
@@ -142,6 +144,27 @@ class WebApp:
                                         f"press Refresh.</p>", status_code=503)
         return HTMLResponse(self._dash[2])
 
+    async def network(self, request: Request) -> JSONResponse:
+        """Stock status of every DC and store with region and coordinates, for the map."""
+        from scm_agents.reporting.network import build_network
+
+        refresh = request.query_params.get("refresh") == "1"
+        async with self._net_lock:
+            cached = self._net
+            if refresh or not cached or time.monotonic() - cached[0] >= self.cfg.web.dashboard_cache_seconds:
+                try:
+                    async with self.runtime_factory() as rt:
+                        self._net = (time.monotonic(), await build_network(rt, self.cfg))
+                except Exception as exc:
+                    log.exception("network map failed")
+                    return JSONResponse({"error": f"The map data could not be built: {type(exc).__name__}: {exc}. "
+                                                  "Check that every service is up and press Refresh."}, status_code=503)
+        return JSONResponse(self._net[1])
+
+    async def us_map(self, request: Request) -> FileResponse:
+        return FileResponse(STATIC / "us-states.json", media_type="application/json",
+                            headers={"Cache-Control": "max-age=86400"})
+
     async def _build_dashboard(self, use_llm: bool) -> str:
         from scm_agents.core.llm import build_chat_model
         from scm_agents.reporting.html import render_leadership_html
@@ -178,6 +201,8 @@ class WebApp:
             Route("/api/status", self.status),
             Route("/api/ask", self.ask, methods=["POST"]),
             Route("/dashboard", self.dashboard),
+            Route("/api/network", self.network),
+            Route("/static/us-states.json", self.us_map),
         ], lifespan=lifespan)
 
 

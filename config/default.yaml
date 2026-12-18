@@ -41,7 +41,7 @@ data_source:
     regenerate: false
     seed: 42
     n_items: 40
-    n_dcs: 3
+    n_dcs: 4
     stores_per_dc: 6
     history_days: 120
     forecast_horizon_days: 28
@@ -58,6 +58,7 @@ data_source:
       forecast_bias: 0.05
       demand_spike: 0.02
       projected_stockout: 0.02
+      dc_stockout: 0.5          # share of DCs that run out of a couple of busy items
   bigquery:
     project: ${GCP_PROJECT:-my-gcp-project}
     dataset: ${BQ_DATASET:-supply_chain}

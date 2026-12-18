@@ -1,3 +1,3 @@
-location_id,location_type,parent_dc_id,region
-901,dc,,North
-1,store,901,North
+location_id,location_type,parent_dc_id,region,location_name,latitude,longitude
+901,dc,,North,Chicago DC,41.88,-87.63
+1,store,901,North,Milwaukee,43.04,-87.91

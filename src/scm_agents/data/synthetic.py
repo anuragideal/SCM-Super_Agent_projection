@@ -25,6 +25,24 @@ log = logging.getLogger(__name__)
 CHAMBERS = {"Frozen": "Frozen", "Dairy": "Chilled", "Produce": "Chilled"}  # everything else: Ambient
 CATEGORIES = ["Beverages", "Snacks", "Household", "Personal Care", "Frozen", "Dairy", "Produce", "Pet"]
 REGIONS = ["North", "South", "East", "West", "Central"]
+#: City per region for the synthetic map: the DC first, then its stores (name, latitude, longitude).
+REGION_CITIES = {
+    "North": [("Chicago", 41.88, -87.63), ("Milwaukee", 43.04, -87.91), ("Minneapolis", 44.98, -93.27),
+              ("Detroit", 42.33, -83.05), ("Indianapolis", 39.77, -86.16), ("Madison", 43.07, -89.40),
+              ("Grand Rapids", 42.96, -85.67)],
+    "South": [("Dallas", 32.78, -96.80), ("Houston", 29.76, -95.37), ("Austin", 30.27, -97.74),
+              ("Atlanta", 33.75, -84.39), ("New Orleans", 29.95, -90.07), ("Nashville", 36.16, -86.78),
+              ("Oklahoma City", 35.47, -97.52)],
+    "East": [("Newark", 40.74, -74.17), ("New York", 40.71, -74.01), ("Philadelphia", 39.95, -75.17),
+             ("Boston", 42.36, -71.06), ("Baltimore", 39.29, -76.61), ("Pittsburgh", 40.44, -80.00),
+             ("Hartford", 41.76, -72.69)],
+    "West": [("Reno", 39.53, -119.81), ("Los Angeles", 34.05, -118.24), ("San Francisco", 37.77, -122.42),
+             ("Seattle", 47.61, -122.33), ("Portland", 45.52, -122.68), ("Phoenix", 33.45, -112.07),
+             ("Denver", 39.74, -104.99)],
+    "Central": [("Kansas City", 39.10, -94.58), ("St. Louis", 38.63, -90.20), ("Omaha", 41.26, -95.94),
+                ("Des Moines", 41.59, -93.62), ("Wichita", 37.69, -97.34), ("Tulsa", 36.15, -95.99),
+                ("Little Rock", 34.75, -92.29)],
+}
 ANSWER_KEY = "planted_anomalies"
 
 
@@ -94,14 +112,23 @@ class SyntheticDataGenerator:
         for d in range(1, self.cfg.n_dcs + 1):
             dc_id = str(self.cfg.dc_id_start + d - 1)
             region = REGIONS[(d - 1) % len(REGIONS)]
-            rows.append({"location_id": dc_id, "location_type": "dc", "parent_dc_id": None, "region": region})
+            cities = REGION_CITIES[region]
+            shift = 1.5 * ((d - 1) // len(REGIONS))  # more DCs than regions: move the copy a little
+            city, lat, lon = cities[0]
+            rows.append({"location_id": dc_id, "location_type": "dc", "parent_dc_id": None, "region": region,
+                         "location_name": f"{city} DC", "latitude": lat - shift, "longitude": lon + shift})
             for s in range(1, self.cfg.stores_per_dc + 1):
+                city, lat, lon = cities[1 + (s - 1) % (len(cities) - 1)]
+                lap = (s - 1) // (len(cities) - 1)  # more stores than cities: a second store nearby
                 rows.append(
                     {
                         "location_id": str(store_no + s - 1),
                         "location_type": "store",
                         "parent_dc_id": dc_id,
                         "region": region,
+                        "location_name": f"{city}" + (f" #{lap + 1}" if lap else ""),
+                        "latitude": round(lat - shift + 0.25 * lap, 2),
+                        "longitude": round(lon + shift + 0.25 * lap, 2),
                     }
                 )
             store_no += self.cfg.stores_per_dc
@@ -344,6 +371,18 @@ class SyntheticDataGenerator:
                 snap.loc[snap_mask(item, s), "on_hand"] = int(self.rng.integers(0, 2))
                 drop_transit(item, s)
             self._record("dc_store_imbalance", item, dc, f"DC holds ~70 days of supply; {len(starved)} stores starved")
+
+        # a DC out of stock on a few of its busiest items (shows a red DC on the map)
+        share = cfg_rates.get("dc_stockout", 0)
+        dc_ids = sorted(t["locations"].query("location_type == 'dc'").location_id)
+        n_dc = int(round(share * len(dc_ids))) if share > 0 else 0
+        taken = {(r["item_id"], r["location_id"]) for r in self.planted}
+        for dc in dc_ids[:n_dc]:
+            busiest = rates[rates.parent_dc_id == dc].groupby("item_id").rate.sum().sort_values(ascending=False)
+            for item in [i for i in busiest.index if (i, dc) not in taken][:2]:
+                snap.loc[snap_mask(item, dc), ["on_hand", "allocated", "on_order"]] = 0
+                drop_transit(item, dc)
+                self._record("dc_stockout", item, dc, "DC on_hand 0 and nothing inbound")
 
     def _record(self, rule: str, item: str, loc: str, note: str) -> None:
         self.planted.append({"rule": rule, "item_id": item, "location_id": loc, "note": note})

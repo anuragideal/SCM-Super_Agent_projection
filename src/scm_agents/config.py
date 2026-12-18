@@ -50,7 +50,7 @@ class SyntheticConfig(BaseModel):
     regenerate: bool = False
     seed: int = 42
     n_items: int = 40
-    n_dcs: int = 3
+    n_dcs: int = 4
     stores_per_dc: int = 6
     # ids are number-only strings, like the BigQuery tables: items 1001.., stores 1.., DCs 901..
     item_id_start: int = 1001
