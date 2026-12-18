@@ -8,3 +8,4 @@ data/synthetic/
 .pytest_cache/
 reports/
 logs/
+data/real/
