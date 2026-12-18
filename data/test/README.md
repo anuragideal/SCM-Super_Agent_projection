@@ -18,13 +18,19 @@ Each file here holds one example row so you can see the format. Replace the file
 
 | File | Columns (exact names) |
 |---|---|
-| `items.csv` | item_id, item_name, category, vendor_lead_time_days |
+| `items.csv` | item_id, item_name, category, vendor_lead_time_days, **chamber** (optional, e.g. Ambient, Chilled, Frozen) |
 | `locations.csv` | location_id, location_type (`store` or `dc`), parent_dc_id (blank for DCs), region |
 | `inventory_snapshot.csv` | snapshot_date, item_id, location_id, on_hand, allocated, on_order |
 | `in_transit.csv` | shipment_id, item_id, origin_id, destination_id, qty, ship_date, expected_arrival_date, status (`in_transit` or `delivered`) |
 | `sales_history.csv` | date, item_id, location_id, units |
 | `forecast.csv` | date, item_id, location_id, forecast_units |
 | `safety_stock.csv` | item_id, location_id, **date** (optional), service_level (0-1), safety_stock_units, lead_time_days, lead_time_std_days |
+
+## Chamber (optional column in `items.csv`)
+
+`chamber` is the storage chamber the item is kept in, such as Ambient, Chilled or Frozen. Any text works.
+When it is there, the chamber appears as the first column of the "Current position" table when you ask
+about specific items. Leave the column out and everything works as before.
 
 ## Safety stock by day (optional `date` column)
 

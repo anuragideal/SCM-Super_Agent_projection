@@ -72,7 +72,7 @@ data_source:
       forecast: fct_forecast_daily
       safety_stock: fct_safety_stock
     columns: {}                 # optional per-table column renames, e.g. {inventory_snapshot: {qty_on_hand: on_hand}}
-    optional_columns: {}        # e.g. {safety_stock: [date]} when safety stock is set per day
+    optional_columns: {}        # e.g. {safety_stock: [date], items: [chamber]} for optional columns your tables have
 
 # --- Metric settings shared by the data views -----------------------------------
 metrics:

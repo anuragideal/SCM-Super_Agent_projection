@@ -73,7 +73,10 @@ async def test_stock_level_question_returns_current_position(config, source):
         pos = out["results"]["inventory"]["stats"]["positions"]
         assert len(pos) == 1 and pos[0]["item_id"] == "1003" and pos[0]["location_id"] == "1"
         assert pos[0]["location_type"] == "store" and "on_hand" in pos[0]
-        assert "item 1003 at store 1: on hand" in out["answer"]
+        assert pos[0]["chamber"] in {"Ambient", "Chilled", "Frozen"}          # from the item file
+        cols = [c for c, _ in out["results"]["inventory"]["stats"]["position_columns"]]
+        assert cols[0] == "chamber" and "on_hand" in cols
+        assert f"item 1003 at store 1: chamber {pos[0]['chamber']}, on hand" in out["answer"]
         # broad questions don't dump positions
         out = await rt.super_agent.ask("inventory problems at DC 901", reason_with_llm=False)
         assert "positions" not in out["results"]["inventory"]["stats"]

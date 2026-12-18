@@ -22,6 +22,7 @@ from scm_agents.data.base import DATE_COLUMNS, ID_COLUMNS, DataSource, Filters, 
 
 log = logging.getLogger(__name__)
 
+CHAMBERS = {"Frozen": "Frozen", "Dairy": "Chilled", "Produce": "Chilled"}  # everything else: Ambient
 CATEGORIES = ["Beverages", "Snacks", "Household", "Personal Care", "Frozen", "Dairy", "Produce", "Pet"]
 REGIONS = ["North", "South", "East", "West", "Central"]
 ANSWER_KEY = "planted_anomalies"
@@ -85,7 +86,7 @@ class SyntheticDataGenerator:
                 "category": self.rng.choice(CATEGORIES, n),
                 "vendor_lead_time_days": self.rng.integers(7, 22, n),
             }
-        )
+        ).assign(chamber=lambda d: d.category.map(CHAMBERS).fillna("Ambient"))
 
     def _locations(self) -> pd.DataFrame:
         rows = []

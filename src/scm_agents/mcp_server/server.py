@@ -87,7 +87,7 @@ def build_mcp_server(config: AppConfig, source: DataSource | None = None) -> Fas
 
     @mcp.tool()
     def get_items(item_ids: list[str] | None = None) -> dict[str, Any]:
-        """Item master data: name, category, vendor lead time."""
+        """Item master data: name, category, vendor lead time, and chamber when the item file has it."""
         from scm_agents.data.base import TableName
 
         return _envelope(views, source.fetch(TableName.ITEMS, {"item_id": item_ids}))

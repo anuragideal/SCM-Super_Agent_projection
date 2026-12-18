@@ -260,6 +260,7 @@ Things to check in your own files:
 * **Dates.** `YYYY-MM-DD` is safest. If Excel saved them as day/month/year (for example `17/12/26`), that works too. The tool looks at the whole column once and reads every row the same way: day first, unless a value such as `12/17/26` can only be month first. If a column mixes both orders, or a cell is not a date, the tool stops and names the file, column and value.
 * **Dates in the right window.** The latest `snapshot_date` is "today". Sales are read for the 28 days before it (`metrics.demand_lookback_days`) and forecasts for the days after it. Sales from an older period are ignored, so the item looks like it has no demand.
 * **Column names** must match exactly, including case. A wrong or missing column stops the tool with a message listing the columns it expected and the ones it found.
+* **Chamber.** `items.csv` can have an optional `chamber` column (for example Ambient, Chilled, Frozen). When it is there, the chamber is shown with each item in the "Current position" table. With BigQuery, list it under `data_source.bigquery.optional_columns` as `items: [chamber]`.
 * **Gaps are fine.** An item with no sales, no forecast, no shipments or no safety stock row is still shown, with zeros or blanks where data is missing.
 
 ---

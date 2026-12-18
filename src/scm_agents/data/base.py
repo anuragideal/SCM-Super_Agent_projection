@@ -96,6 +96,7 @@ DATE_COLUMNS: dict[TableName, str] = {
 #: per item-location applies to every day.
 OPTIONAL_COLUMNS: dict[TableName, dict[str, str]] = {
     TableName.SAFETY_STOCK: {"date": "Day this safety stock applies to (time-phased safety stock)"},
+    TableName.ITEMS: {"chamber": "Storage chamber the item is kept in (e.g. Ambient, Chilled, Frozen)"},
 }
 
 # id columns are always strings (BigQuery STRING), even when they hold only digits

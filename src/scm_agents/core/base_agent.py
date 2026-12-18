@@ -28,6 +28,9 @@ from scm_agents.core.rules import AnomalyRule, build_rules
 
 log = logging.getLogger(__name__)
 
+#: Optional item-file columns shown at the front of the current-position table when present.
+ITEM_POSITION_ATTRS: dict[str, tuple[str, str]] = {"chamber": ("chamber", "text")}
+
 
 @runtime_checkable
 class AgentProtocol(Protocol):
@@ -127,13 +130,21 @@ class BaseAgent(ABC):
     def _level(self, request: AgentRequest) -> Level:
         return Level(request.level or self.params.get("default_level", Level.ITEM_STORE))
 
-    async def unknown_ids(self, request: AgentRequest) -> dict[str, list[str]]:
-        """Requested item / location ids that are not in the master data at all."""
+    async def unknown_ids(self, request: AgentRequest, item_attrs: dict[str, dict[str, Any]] | None = None,
+                          ) -> dict[str, list[str]]:
+        """Requested item / location ids that are not in the master data at all.
+
+        When ``item_attrs`` is given it is filled with the optional item attributes (e.g. chamber)
+        of the requested items, so the current-position table can show them."""
         out: dict[str, list[str]] = {}
         if request.item_ids:
             df, _ = await self.call_tool_df("get_items", item_ids=list(request.item_ids))
             known = set(df["item_id"].astype(str)) if "item_id" in df else set()
             out["items"] = [i for i in request.item_ids if str(i) not in known]
+            if item_attrs is not None and "item_id" in df:
+                cols = [c for c in ITEM_POSITION_ATTRS if c in df]
+                for r in df[["item_id", *cols]].to_dict("records"):
+                    item_attrs[str(r["item_id"])] = {c: r[c] for c in cols if r[c] is not None and not pd.isna(r[c])}
         if request.location_ids:
             df, _ = await self.call_tool_df("get_locations")
             known = set(df["location_id"].astype(str)) if "location_id" in df else set()
@@ -146,9 +157,10 @@ class BaseAgent(ABC):
         level = self._level(request)
         errors = list(state.get("errors", []))
         not_found: dict[str, list[str]] = {}
+        item_attrs: dict[str, dict[str, Any]] = {}
         if request.params.get("check_ids", True) and (request.item_ids or request.location_ids):
             try:
-                not_found = await self.unknown_ids(request)
+                not_found = await self.unknown_ids(request, item_attrs)
             except Exception as exc:  # the check is a courtesy; never block the analysis on it
                 errors.append(f"id check: {type(exc).__name__}: {exc}")
         nothing_left = (request.item_ids and len(not_found.get("items", [])) == len(request.item_ids)) or \
@@ -160,7 +172,7 @@ class BaseAgent(ABC):
         return {
             "level": level,
             "records": df.to_dict("records"),
-            "context": {**ctx, "not_found": not_found},
+            "context": {**ctx, "not_found": not_found, "item_attrs": item_attrs},
             "errors": errors,
             "timings": {"fetch": time.perf_counter() - t},
         }
@@ -277,7 +289,8 @@ class BaseAgent(ABC):
         label = {"store": "store", "dc": "DC"}.get(str(kind), "location")
         return f"item {row.get('item_id')} at {label} {loc}"
 
-    def positions(self, request: AgentRequest, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def positions(self, request: AgentRequest, records: list[dict[str, Any]],
+                  item_attrs: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """Current numbers for the item-locations a question names (empty for broad questions)."""
         limit = int(self.params.get("position_row_limit", 25))
         if not self.position_columns or not (request.item_ids or request.location_ids) or not records \
@@ -285,13 +298,20 @@ class BaseAgent(ABC):
             return []
         keep = ["item_id", "location_id", "location_type", *self.position_columns]
         default_type = {Level.ITEM_STORE: "store", Level.ITEM_DC: "dc"}.get(self._level(request))
-        return [{**{k: r.get(k) for k in keep if k in r}, "location_type": r.get("location_type") or default_type}
-                for r in records]
+        attrs = item_attrs or {}
+        return [{**attrs.get(str(r.get("item_id")), {}), **{k: r.get(k) for k in keep if k in r},
+                 "location_type": r.get("location_type") or default_type} for r in records]
+
+    def columns_for(self, rows: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
+        """Position columns, led by item attributes such as chamber when the item file has them."""
+        extra = {c: v for c, v in ITEM_POSITION_ATTRS.items() if any(c in r for r in rows)}
+        return {**extra, **self.position_columns}
 
     def position_text(self, rows: list[dict[str, Any]]) -> str:
         lines = []
+        columns = self.columns_for(rows)
         for r in rows:
-            parts = [f"{label} {self._fmt(r.get(col), kind)}" for col, (label, kind) in self.position_columns.items()
+            parts = [f"{label} {self._fmt(r.get(col), kind)}" for col, (label, kind) in columns.items()
                      if col in r]
             lines.append(f"  - {self.where(r)}: " + ", ".join(parts))
         return "\n".join(lines)
@@ -324,14 +344,14 @@ class BaseAgent(ABC):
         resp.stats["by_severity"] = resp.counts_by_severity()
         resp.stats["by_rule"] = resp.counts_by_rule()
         not_found = (state.get("context") or {}).get("not_found") or {}
-        positions = self.positions(request, state.get("records", []))
+        positions = self.positions(request, state.get("records", []), (state.get("context") or {}).get("item_attrs"))
         head = []
         if not_found:
             resp.stats["not_found"] = not_found
             head.append(self.not_found_text(not_found))
         if positions:
             resp.stats["positions"] = positions
-            resp.stats["position_columns"] = [[c, label] for c, (label, _) in self.position_columns.items()]  # ordered
+            resp.stats["position_columns"] = [[c, label] for c, (label, _) in self.columns_for(positions).items()]
             head.append(f"Current position ({self.name}):\n" + self.position_text(positions))
         if head:
             resp.stats["base_summary"] = resp.summary

@@ -180,3 +180,17 @@ def test_own_data_with_excel_dates_and_no_recent_sales(config, tmp_path):
     for level in Level:
         v.safety_stock_position(level, item_ids=["689796875"])
         v.projected_stockouts(level, item_ids=["689796875"])
+
+
+def test_items_chamber_is_optional_and_kept(source, tmp_path):
+    import shutil
+
+    from scm_agents.data.synthetic import CsvDataSource
+
+    assert "chamber" in source.fetch(TableName.ITEMS).columns           # synthetic data has it
+    assert set(source.fetch(TableName.ITEMS).chamber) <= {"Ambient", "Chilled", "Frozen"}
+    for f in Path("data/test").glob("*.csv"):
+        shutil.copy(f, tmp_path / f.name)
+    items = pd.read_csv(tmp_path / "items.csv", dtype=str).drop(columns="chamber")
+    items.to_csv(tmp_path / "items.csv", index=False)
+    assert "chamber" not in CsvDataSource(tmp_path).fetch(TableName.ITEMS).columns   # still loads without it
