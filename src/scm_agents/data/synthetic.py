@@ -423,6 +423,7 @@ class CsvDataSource(DataSource):
         for table in TableName:
             df = pd.read_csv(self.path / f"{table.value}.csv", dtype={c: str for c in ID_COLUMNS})
             self._tables[table.value] = self.normalise(table, df)
+        self.fill_origin(self._tables[TableName.IN_TRANSIT.value], self._tables[TableName.LOCATIONS.value])
 
     def as_of_date(self) -> date:
         return self._tables["inventory_snapshot"].snapshot_date.max().date()

@@ -23,6 +23,7 @@ class BigQueryDataSource(DataSource):
         self.cfg = cfg
         self._client = client
         self._as_of: date | None = None
+        self._locations: pd.DataFrame | None = None
 
     # lazily import so the package works without google-cloud-bigquery installed
     @property
@@ -94,7 +95,12 @@ class BigQueryDataSource(DataSource):
     def fetch(self, table, filters: Filters | None = None, date_from=None, date_to=None) -> pd.DataFrame:
         table = TableName(table)
         sql, params = self.build_query(table, filters, date_from, date_to)
-        return self.normalise(table, self._run(sql, params))
+        df = self.normalise(table, self._run(sql, params))
+        if table == TableName.IN_TRANSIT:
+            if self._locations is None:
+                self._locations = self.fetch(TableName.LOCATIONS)
+            df = self.fill_origin(df, self._locations)
+        return df
 
     def as_of_date(self) -> date:
         if self._as_of is None:

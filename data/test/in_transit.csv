@@ -1,2 +1,2 @@
-shipment_id,item_id,origin_id,destination_id,qty,ship_date,expected_arrival_date,status
-SHP-000001,1001,901,1,8,2026-12-13,2026-12-17,in_transit
+shipment_id,item_id,destination_id,qty,ship_date,expected_arrival_date,status
+SHP-000001,1001,1,8,2026-12-13,2026-12-17,in_transit

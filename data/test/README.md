@@ -21,7 +21,7 @@ Each file here holds one example row so you can see the format. Replace the file
 | `items.csv` | item_id, item_name, category, vendor_lead_time_days, **department** (optional, number), **chamber** (optional, e.g. Ambient, Chilled, Frozen) |
 | `locations.csv` | location_id, location_type (`store` or `dc`), parent_dc_id (blank for DCs), region, **location_name**, **latitude**, **longitude** (last three optional) |
 | `inventory_snapshot.csv` | snapshot_date, item_id, location_id, on_hand, allocated, on_order |
-| `in_transit.csv` | shipment_id, item_id, origin_id, destination_id, qty, ship_date, expected_arrival_date, status (`in_transit` or `delivered`) |
+| `in_transit.csv` | shipment_id, item_id, destination_id, qty, ship_date, expected_arrival_date, status (`in_transit` or `delivered`); **origin_id** optional (see below) |
 | `sales_history.csv` | date, item_id, location_id, units |
 | `forecast.csv` | date, item_id, location_id, forecast_units |
 | `safety_stock.csv` | item_id, location_id, **date** (optional), service_level (0-1), safety_stock_units, lead_time_days, lead_time_std_days |
@@ -35,6 +35,12 @@ Each file here holds one example row so you can see the format. Replace the file
   This works when `region` is North, South, East, West, Central, Northeast, Southeast, Southwest,
   Northwest or Midwest. Other region names still get a filter button, but those locations are only
   listed beside the map, not drawn on it.
+
+## Shipment source (optional `origin_id` in `in_transit.csv`)
+
+You don't need a source column. The tool takes it from `locations.csv`: a shipment to a store comes from
+that store's `parent_dc_id`, and a shipment to a DC comes from a vendor (left blank). If you do add
+`origin_id`, any value you fill in is used as it is, and blank cells are filled from the location file.
 
 ## Department (optional column in `items.csv`)
 

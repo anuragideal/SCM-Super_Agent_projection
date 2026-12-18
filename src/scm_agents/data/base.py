@@ -53,7 +53,6 @@ SCHEMA: dict[TableName, dict[str, str]] = {
     TableName.IN_TRANSIT: {
         "shipment_id": "Shipment / ASN id",
         "item_id": "SKU",
-        "origin_id": "Vendor or DC",
         "destination_id": "Receiving store or DC",
         "qty": "Units shipped",
         "ship_date": "Ship date",
@@ -99,6 +98,10 @@ OPTIONAL_COLUMNS: dict[TableName, dict[str, str]] = {
     TableName.ITEMS: {
         "chamber": "Storage chamber the item is kept in (e.g. Ambient, Chilled, Frozen)",
         "department": "Department number the item belongs to (read as text, like the ids)",
+    },
+    TableName.IN_TRANSIT: {
+        "origin_id": "Shipping DC or vendor. When absent or blank it is read from locations.parent_dc_id "
+                     "of the destination (blank for shipments into a DC, i.e. from a vendor)",
     },
     TableName.LOCATIONS: {
         "location_name": "Display name of the store or DC",
@@ -173,6 +176,20 @@ class DataSource(ABC):
     ) -> pd.DataFrame:
         """Return rows of ``table`` where every ``filters[col]`` matches one of its values
         and the table's date column (see :data:`DATE_COLUMNS`) is within ``[date_from, date_to]``."""
+
+    @staticmethod
+    def fill_origin(in_transit: pd.DataFrame, locations: pd.DataFrame) -> pd.DataFrame:
+        """Shipment source: use ``origin_id`` when the file has it, otherwise the destination's serving DC
+        from the location file (stores are supplied by their parent DC; DCs by a vendor, left blank)."""
+        parent = dict(zip(locations.location_id, locations.parent_dc_id))
+        derived = in_transit.destination_id.map(parent)
+        if "origin_id" in in_transit.columns:
+            given = in_transit.origin_id.where(in_transit.origin_id.astype("string").str.strip() != "")
+            in_transit["origin_id"] = given.fillna(derived)
+        else:
+            in_transit["origin_id"] = derived
+        in_transit["origin_id"] = in_transit.origin_id.astype(object).where(in_transit.origin_id.notna(), None)
+        return in_transit
 
     @abstractmethod
     def as_of_date(self) -> date:

@@ -208,3 +208,22 @@ def test_production_folder_source(config, tmp_path):
     cfg.data_source.production.path = str(tmp_path)
     src = create_data_source(cfg)
     assert src.name == "production" and len(src.fetch(TableName.ITEMS)) == 1
+
+
+def test_shipment_source_comes_from_location_file(tmp_path):
+    import shutil
+
+    from scm_agents.data.synthetic import CsvDataSource
+
+    for f in Path("data/test").glob("*.csv"):
+        shutil.copy(f, tmp_path / f.name)
+    ship = pd.read_csv(tmp_path / "in_transit.csv", dtype=str)
+    assert "origin_id" not in ship                                  # the template has no source column
+    row = ship.iloc[0].to_dict()
+    extra = pd.DataFrame([{**row, "shipment_id": "S2", "destination_id": "901"},      # into the DC: vendor
+                          {**row, "shipment_id": "S3", "origin_id": "77"}])           # given source is kept
+    pd.concat([ship, extra]).to_csv(tmp_path / "in_transit.csv", index=False)
+    t = CsvDataSource(tmp_path).fetch(TableName.IN_TRANSIT).set_index("shipment_id")
+    assert t.loc[row["shipment_id"], "origin_id"] == "901"          # store 1's parent DC
+    assert t.loc["S2", "origin_id"] is None
+    assert t.loc["S3", "origin_id"] == "77"
