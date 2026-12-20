@@ -13,7 +13,8 @@ from typing import Any
 import pandas as pd
 
 from scm_agents.config import BigQueryConfig
-from scm_agents.data.base import DATE_COLUMNS, OPTIONAL_COLUMNS, SCHEMA, DataSource, Filters, TableName
+from scm_agents.data.base import (DATE_COLUMNS, OPTIONAL_COLUMNS, OPTIONAL_TABLES, SCHEMA, DataSource, Filters,
+                                  TableName)
 
 
 class BigQueryDataSource(DataSource):
@@ -92,8 +93,15 @@ class BigQueryDataSource(DataSource):
         job = self.client.query(sql, job_config=bigquery.QueryJobConfig(query_parameters=qp))
         return job.to_dataframe()
 
+    def has_table(self, table) -> bool:
+        """Optional tables (replenishment plan) are read only when ``data_source.bigquery.tables`` names them."""
+        table = TableName(table)
+        return table not in OPTIONAL_TABLES or bool(self.cfg.tables.get(table.value))
+
     def fetch(self, table, filters: Filters | None = None, date_from=None, date_to=None) -> pd.DataFrame:
         table = TableName(table)
+        if not self.has_table(table):
+            return self.empty_table(table)
         sql, params = self.build_query(table, filters, date_from, date_to)
         df = self.normalise(table, self._run(sql, params))
         if table == TableName.IN_TRANSIT:

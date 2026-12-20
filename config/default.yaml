@@ -61,6 +61,8 @@ data_source:
       demand_spike: 0.02
       projected_stockout: 0.02
       dc_stockout: 0.5          # share of DCs that run out of a couple of busy items
+      plan_gap: 0.01            # runs out and the replenishment plan has no order in time
+      plan_projection_mismatch: 0.01   # plan built on stale (too high) stock
   bigquery:
     project: ${GCP_PROJECT:-my-gcp-project}
     dataset: ${BQ_DATASET:-supply_chain}
@@ -74,6 +76,9 @@ data_source:
       sales_history: fct_sales_daily
       forecast: fct_forecast_daily
       safety_stock: fct_safety_stock
+      # Optional replenishment plan tables; leave out to skip the plan checks
+      # repl_plan_order: fct_repl_plan_order
+      # repl_plan_projection: fct_repl_plan_projection
     columns: {}                 # optional per-table column renames, e.g. {inventory_snapshot: {qty_on_hand: on_hand}}
     optional_columns: {}        # e.g. {safety_stock: [date], items: [department, chamber, repl_group_id, vendor_id]} for optional columns your tables have
 
@@ -132,7 +137,14 @@ agents:
         params: {min_on_hand: 5, min_historical_daily_demand: 1.0, min_days_without_sale: 7}
       - name: projected_stockout
         severity: high          # escalates to critical when the stockout comes before a new order could arrive
-        params: {review_buffer_days: 2, min_units_short: 1}
+        # with replenishment plan orders loaded: drops to plan_covered_severity when the plan already fixes it
+        params: {review_buffer_days: 2, min_units_short: 1, plan_covered_severity: medium, report_when_plan_covers: true}
+      - name: plan_projected_stockout   # needs repl_plan_projection; skipped without it
+        severity: high
+        params: {review_buffer_days: 2}
+      - name: plan_projection_mismatch  # needs repl_plan_order + repl_plan_projection
+        severity: medium
+        params: {min_units: 5, min_days_of_demand: 1.0}
       - name: dc_store_imbalance
         severity: high
         params: {min_dc_days_of_supply: 45, min_share_stores_below_ss: 0.5}
