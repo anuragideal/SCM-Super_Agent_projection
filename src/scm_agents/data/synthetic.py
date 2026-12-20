@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from scm_agents.config import SyntheticConfig
-from scm_agents.data.base import DATE_COLUMNS, ID_COLUMNS, DataSource, Filters, TableName
+from scm_agents.data.base import DATE_COLUMNS, ID_COLUMNS, OPTIONAL_TABLES, DataSource, Filters, TableName
 
 log = logging.getLogger(__name__)
 
@@ -79,7 +79,10 @@ class SyntheticDataGenerator:
             "inventory_snapshot": snapshot,
             "in_transit": transit,
         }
+        self._plan_block: dict[tuple[str, str], int] = {}
+        self._plan_stale: dict[tuple[str, str], float] = {}
         self._plant_anomalies(tables, rates)
+        tables["repl_plan_order"], tables["repl_plan_projection"] = self._replenishment_plan(tables)
         return tables
 
     def planted_anomalies(self) -> pd.DataFrame:
@@ -388,13 +391,107 @@ class SyntheticDataGenerator:
                 drop_transit(item, dc)
                 self._record("dc_stockout", item, dc, "DC on_hand 0 and nothing inbound")
 
+        # replenishment plan problems (the plan itself is built afterwards, in _replenishment_plan)
+        lt_of = dict(zip(zip(ss.item_id, ss.location_id), ss.lead_time_days))
+        for item, loc in take("plan_gap"):
+            snap.loc[snap_mask(item, loc), "on_hand"] = int(max(2, rate_of[(item, loc)] * 1.5))
+            snap.loc[snap_mask(item, loc), "allocated"] = 0
+            drop_transit(item, loc)
+            self._plan_block[(item, loc)] = int(lt_of[(item, loc)]) + 3
+            self._record("plan_projected_stockout", item, loc,
+                         "on hand covers ~1.5 days, nothing inbound, and the plan has no order until after lead time + 2")
+        for item, loc in take("plan_projection_mismatch"):
+            rate = rate_of[(item, loc)]
+            self._plan_stale[(item, loc)] = float(rate * 10)   # the plan still thinks 10 days of stock is there
+            self._plan_block[(item, loc)] = int(lt_of[(item, loc)]) + 3
+            snap.loc[snap_mask(item, loc), "on_hand"] = int(max(2, rate * 1.5))
+            snap.loc[snap_mask(item, loc), "allocated"] = 0
+            drop_transit(item, loc)
+            self._record("plan_projection_mismatch", item, loc,
+                         "plan built on ~10 days of stock, real on hand covers ~1.5 days")
+
+    # ------------------------------------------------------------------ replenishment plan
+    def _replenishment_plan(self, t: dict[str, pd.DataFrame]) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """A simple replenishment plan per item-location: walk forecast demand forward from today's stock and
+        the shipments already moving; whenever the next day would end below safety stock, plan an order that
+        lands that day and refills to safety stock + ``review_days`` of demand. Order date = arrival - lead
+        time (today at the earliest). Returns (plan orders, plan projection of end-of-day stock)."""
+        review_days = 7
+        horizon = self.cfg.forecast_horizon_days
+        as_of = pd.Timestamp(self.as_of)
+        locs = t["locations"]
+        parent = dict(zip(locs.location_id, locs.parent_dc_id))
+        dcs = set(locs.loc[locs.location_type == "dc", "location_id"])
+
+        fc = t["forecast"]
+        fc = fc[(fc.date > as_of) & (fc.date <= as_of + pd.Timedelta(days=horizon))].copy()
+        fc["day"] = (fc.date - as_of).dt.days
+        dc_fc = fc.assign(location_id=fc.location_id.map(parent))
+        demand = pd.concat([fc, dc_fc]).pivot_table(index=["item_id", "location_id"], columns="day",
+                                                     values="forecast_units", aggfunc="sum")
+        snap = t["inventory_snapshot"].set_index(["item_id", "location_id"])
+        idx = snap.index
+        dem = demand.reindex(idx).reindex(columns=range(1, horizon + 1)).fillna(0).to_numpy(dtype=float)
+
+        tr = t["in_transit"]
+        tr = tr[tr.status == "in_transit"].copy()
+        eta = (tr.expected_arrival_date - as_of).dt.days
+        tr["day"] = eta.where(eta >= 1, 2)
+        tr = tr[tr.day <= horizon]
+        rec = tr.pivot_table(index=["item_id", "destination_id"], columns="day", values="qty", aggfunc="sum")
+        rec.index = rec.index.rename(["item_id", "location_id"])
+        rec = rec.reindex(idx).reindex(columns=range(1, horizon + 1)).fillna(0).to_numpy(dtype=float)
+
+        ss_tab = t["safety_stock"].set_index(["item_id", "location_id"])
+        ss = ss_tab.safety_stock_units.reindex(idx).fillna(0).to_numpy(dtype=float)
+        lt = ss_tab.lead_time_days.reindex(idx).fillna(3).to_numpy(dtype=int)
+        rate = dem.mean(axis=1)
+        stock = (snap.on_hand - snap.allocated).clip(lower=0).to_numpy(dtype=float)
+        stale = np.array([self._plan_stale.get(k, np.nan) for k in idx])
+        stock = np.where(np.isnan(stale), stock, np.maximum(stock, stale))
+        block = np.array([self._plan_block.get(k, 1) for k in idx])
+
+        planned = np.zeros_like(dem)
+        proj = np.zeros_like(dem)
+        for d in range(horizon):
+            stock = stock + rec[:, d]
+            need = (stock - dem[:, d] < ss) & (d + 1 >= block) & (rate > 0)
+            qty = np.where(need, np.ceil(ss + review_days * rate + dem[:, d] - stock), 0)
+            planned[:, d] = qty
+            stock = np.clip(stock + qty - dem[:, d], 0, None)
+            proj[:, d] = np.round(stock, 1)
+
+        items, locs_ = idx.get_level_values(0), idx.get_level_values(1)
+        rows, n = [], 0
+        for i, d in zip(*np.nonzero(planned)):
+            n += 1
+            arrival = as_of + pd.Timedelta(days=int(d) + 1)
+            order = max(as_of, arrival - pd.Timedelta(days=int(lt[i])))
+            loc = locs_[i]
+            rows.append({"plan_order_id": f"PO-{n:06d}", "item_id": items[i], "location_id": loc,
+                         "source_id": "VENDOR" if loc in dcs else parent.get(loc), "order_date": order,
+                         "arrival_date": arrival, "qty": int(planned[i, d]),
+                         "status": "firm" if order <= as_of + pd.Timedelta(days=1) else "planned"})
+        orders = pd.DataFrame(rows, columns=["plan_order_id", "item_id", "location_id", "source_id", "order_date",
+                                             "arrival_date", "qty", "status"])
+        days = pd.date_range(as_of + pd.Timedelta(days=1), periods=horizon, freq="D")
+        projection = pd.DataFrame({
+            "date": np.tile(days.values, len(idx)),
+            "item_id": np.repeat(items.values, horizon),
+            "location_id": np.repeat(locs_.values, horizon),
+            "projected_on_hand": proj.ravel(),
+            "planned_receipts": (rec + planned).ravel(),
+            "planned_demand": dem.round(2).ravel(),
+        })
+        return orders, projection
+
     def _record(self, rule: str, item: str, loc: str, note: str) -> None:
         self.planted.append({"rule": rule, "item_id": item, "location_id": loc, "note": note})
 
 
 SETTINGS_FILE = "_generator_settings.json"
 #: Bump when the generator adds or changes columns, so existing synthetic folders are rebuilt.
-DATA_VERSION = 3  # 3: items.department
+DATA_VERSION = 4  # 3: items.department; 4: replenishment plan orders + plan projection
 
 
 def generator_settings(cfg: SyntheticConfig) -> str:
@@ -414,13 +511,21 @@ class CsvDataSource(DataSource):
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self._tables: dict[str, pd.DataFrame] = {}
-        missing = [t.value for t in TableName if not (self.path / f"{t.value}.csv").exists()]
+        missing = [t.value for t in TableName
+                   if t not in OPTIONAL_TABLES and not (self.path / f"{t.value}.csv").exists()]
         if missing:
             raise FileNotFoundError(f"{self.path}: missing {', '.join(m + '.csv' for m in missing)}")
+        self._present = {t for t in TableName if (self.path / f"{t.value}.csv").exists()}
         self._load()
+
+    def has_table(self, table) -> bool:
+        return TableName(table) in self._present
 
     def _load(self) -> None:
         for table in TableName:
+            if table not in self._present:  # optional file left out: empty table, checks that need it are skipped
+                self._tables[table.value] = self.empty_table(table)
+                continue
             df = pd.read_csv(self.path / f"{table.value}.csv", dtype={c: str for c in ID_COLUMNS})
             self._tables[table.value] = self.normalise(table, df)
         self.fill_origin(self._tables[TableName.IN_TRANSIT.value], self._tables[TableName.LOCATIONS.value])

@@ -26,6 +26,13 @@ class TableName(str, Enum):
     SALES_HISTORY = "sales_history"
     FORECAST = "forecast"
     SAFETY_STOCK = "safety_stock"
+    REPL_PLAN_ORDER = "repl_plan_order"
+    REPL_PLAN_PROJECTION = "repl_plan_projection"
+
+
+#: Tables a source may leave out. Without them the replenishment plan checks are skipped and
+#: everything else works as before.
+OPTIONAL_TABLES: frozenset[TableName] = frozenset({TableName.REPL_PLAN_ORDER, TableName.REPL_PLAN_PROJECTION})
 
 
 #: Logical schema every source must return (column -> description).
@@ -79,6 +86,20 @@ SCHEMA: dict[TableName, dict[str, str]] = {
         "lead_time_days": "Replenishment lead time into this location",
         "lead_time_std_days": "Std deviation of lead time",
     },
+    TableName.REPL_PLAN_ORDER: {
+        "plan_order_id": "Replenishment plan order id",
+        "item_id": "SKU (WMT item; store rows may also use the repl group)",
+        "location_id": "Receiving store or DC",
+        "order_date": "Day the plan will release (place) the order",
+        "arrival_date": "Day the plan expects the order to arrive (need / receipt date)",
+        "qty": "Planned units",
+    },
+    TableName.REPL_PLAN_PROJECTION: {
+        "date": "Projection day",
+        "item_id": "SKU (WMT item; store rows may also use the repl group)",
+        "location_id": "Store or DC",
+        "projected_on_hand": "End-of-day stock the replenishment plan projects for that day",
+    },
 }
 
 #: Date column used for range filtering, per table.
@@ -88,6 +109,8 @@ DATE_COLUMNS: dict[TableName, str] = {
     TableName.FORECAST: "date",
     TableName.IN_TRANSIT: "expected_arrival_date",
     TableName.SAFETY_STOCK: "date",  # only when safety stock is time-phased (see OPTIONAL_COLUMNS)
+    TableName.REPL_PLAN_ORDER: "arrival_date",
+    TableName.REPL_PLAN_PROJECTION: "date",
 }
 
 #: Columns a table may have. safety_stock.date makes safety stock time-phased: one row per
@@ -106,6 +129,14 @@ OPTIONAL_COLUMNS: dict[TableName, dict[str, str]] = {
         "origin_id": "Shipping DC or vendor. When absent or blank it is read from locations.parent_dc_id "
                      "of the destination (blank for shipments into a DC, i.e. from a vendor)",
     },
+    TableName.REPL_PLAN_ORDER: {
+        "source_id": "Shipping DC or vendor (shown only)",
+        "status": "planned | firm | released | cancelled (cancelled rows are ignored)",
+    },
+    TableName.REPL_PLAN_PROJECTION: {
+        "planned_receipts": "Units the plan expects to receive that day (shown only)",
+        "planned_demand": "Demand the plan used for that day (shown only)",
+    },
     TableName.LOCATIONS: {
         "location_name": "Display name of the store or DC",
         "latitude": "Latitude in decimal degrees (for the map)",
@@ -115,7 +146,7 @@ OPTIONAL_COLUMNS: dict[TableName, dict[str, str]] = {
 
 # id columns are always strings (BigQuery STRING), even when they hold only digits
 ID_COLUMNS = ("item_id", "location_id", "origin_id", "destination_id", "parent_dc_id", "shipment_id", "department",
-              "repl_group_id", "vendor_id")
+              "repl_group_id", "vendor_id", "plan_order_id", "source_id")
 
 Filters = dict[str, Iterable[Any]]
 
@@ -195,6 +226,17 @@ class DataSource(ABC):
         in_transit["origin_id"] = in_transit.origin_id.astype(object).where(in_transit.origin_id.notna(), None)
         return in_transit
 
+    def has_table(self, table: TableName | str) -> bool:
+        """False when an optional table (see :data:`OPTIONAL_TABLES`) is not provided by this source."""
+        return True
+
+    @staticmethod
+    def empty_table(table: TableName | str) -> pd.DataFrame:
+        """A table with its schema columns and no rows (for an optional table that is not provided)."""
+        table = TableName(table)
+        df = pd.DataFrame({c: pd.Series(dtype=object) for c in SCHEMA[table]})
+        return DataSource.normalise(table, df)
+
     @abstractmethod
     def as_of_date(self) -> date:
         """Business date the data represents (latest snapshot date)."""
@@ -207,7 +249,7 @@ class DataSource(ABC):
     def normalise(table: TableName | str, df: pd.DataFrame) -> pd.DataFrame:
         """Coerce date columns to ``datetime64`` and ids to ``str`` so all sources look alike."""
         table = TableName(table)
-        for col in ("snapshot_date", "date", "ship_date", "expected_arrival_date"):
+        for col in ("snapshot_date", "date", "ship_date", "expected_arrival_date", "order_date", "arrival_date"):
             if col in df.columns:
                 df[col] = parse_dates(df[col], f"{table.value}.{col}")
         for col in ID_COLUMNS:

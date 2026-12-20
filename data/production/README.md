@@ -5,7 +5,7 @@ so the data stays on your computer and is never pushed to GitHub.
 
 The files and columns are exactly the same as in `data/test` (see `data/test/README.md`):
 `items.csv`, `locations.csv`, `inventory_snapshot.csv`, `in_transit.csv`, `sales_history.csv`,
-`forecast.csv`, `safety_stock.csv`.
+`forecast.csv`, `safety_stock.csv`, and optionally `repl_plan_order.csv` and `repl_plan_projection.csv`.
 
 To use this folder, set `type: production` under `data_source` in `config/default.yaml`, or run once with:
 

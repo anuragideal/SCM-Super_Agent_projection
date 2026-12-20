@@ -250,7 +250,7 @@ The synthetic data generator builds:
 
 The id numbering is set in `data_source.synthetic` (`item_id_start`, `store_id_start`, `dc_id_start`). If you change any generator setting, the test data is rebuilt automatically the next time the tool starts.
 
-So that every rule has something to find, it also injects problems into the data: negative stock, stockouts, late shipments, overstock, phantom inventory, starving stores next to a full DC, wrong safety stock, forecast bias, demand spikes and projected stockouts. How often is set in `anomaly_rates`, and 0 turns a kind off. Only the business tables are saved. The list of what was injected is kept in memory for the automated tests and is not written to the data folder, so the agents work only from the data, exactly as they will with BigQuery.
+So that every rule has something to find, it also injects problems into the data: negative stock, stockouts, late shipments, overstock, phantom inventory, starving stores next to a full DC, wrong safety stock, forecast bias, demand spikes projected stockouts and replenishment plan problems (section 13). How often is set in `anomaly_rates`, and 0 turns a kind off. Only the business tables are saved. The list of what was injected is kept in memory for the automated tests and is not written to the data folder, so the agents work only from the data, exactly as they will with BigQuery.
 
 **Using your own test data.** If you prepare a test set where you already know the problems and when they happen, save it as the seven CSV files (`items`, `locations`, `sales_history`, `forecast`, `inventory_snapshot`, `in_transit`, `safety_stock`) with the same columns, in one folder, and start with:
 
@@ -374,3 +374,37 @@ The DC's "days of supply" and the stockout checks that don't look ahead also use
 
 **Switching it off.** Set `metrics.store_item_grain: item` to ignore the repl group column and treat every item on its own.
 
+
+---
+
+## 13. Replenishment plan orders and plan projection
+
+The projection in section 4 counts only committed supply, so it answers "will we run out unless someone acts?". Two optional tables add the replenishment plan, so the alert can also say whether the plan already acts in time.
+
+| Table (file) | One row is... | Columns |
+|---|---|---|
+| `repl_plan_order` | one planned order into a store or DC | plan_order_id, item_id, location_id (receiving), order_date (day the plan places it), arrival_date (day it should land), qty; optional source_id, status |
+| `repl_plan_projection` | the plan's projected end-of-day stock for one item, location and day | date, item_id, location_id, projected_on_hand; optional planned_receipts, planned_demand |
+
+Both are optional. Leave a file out (or, with BigQuery, leave the table out of `data_source.bigquery.tables`) and the checks that need it are skipped; everything else works as before. Rows with status `cancelled` are ignored. Store rows may use the WMT item or the repl group number in `item_id`, the same as the other store tables (section 12); DC rows are per WMT item.
+
+**Second walk, with plan orders.** The day-by-day walk from section 4 runs again, now also adding each planned order on its arrival date. A planned order whose arrival date has already passed is treated like a late shipment and assumed to land in 2 days. This gives:
+
+* `with_plan_stockout_day` / `with_plan_stockout_date`: the first day stock still can't cover demand, planned orders included.
+* `plan_covers_stockout`: committed supply runs out, but with the plan orders it doesn't.
+* The first planned order in the horizon: id, order date, arrival day, quantity.
+
+**The plan's own projection.** From `repl_plan_projection`: the first day the plan shows zero stock (`plan_projection_stockout_day`), its lowest stock over the horizon, and what it shows on the day our walk (with plan orders) runs out (`plan_projection_at_our_stockout`).
+
+**How the alerts change.**
+
+| Rule | Fires when... | Severity | Action |
+|---|---|---|---|
+| Projected stockout, plan covers it | The projected stockout from section 4, but the plan's orders land in time | Medium (`plan_covered_severity`) | Make sure the named planned order is released on its order date. Set `report_when_plan_covers: false` to hide these. |
+| Projected stockout, plan doesn't cover it | Even with plan orders it runs out | High, or Critical before lead time, as in section 4 | The message names the planned order that is too late or too small; pull it in or increase it, or transfer stock. |
+| Plan projected stockout (`plan_projected_stockout`) | In stock today, and the plan's own projection reaches zero within lead time + 2 days | High | The plan itself expects an empty shelf (missing, late or capped orders). Pull in or increase the order, or transfer stock. |
+| Plan projection mismatch (`plan_projection_mismatch`) | Our walk (with plan orders) runs out on a day the plan still shows at least 5 units and at least 1 day of demand | Medium | The plan was built on different inputs (stale on hand, lower forecast, shipments it expects that aren't moving). Re-run the plan with today's stock. |
+
+*Worked example.* Item 1001 at store 1 has 4 units, sells 3 a day and has a 4-day lead time, so committed supply runs out on day 2 (critical without a plan). The plan has order PO-1 for 40 units arriving day 1, so the second walk never runs out: the alert drops to medium and says "make sure PO-1 is released". If PO-1 arrived on day 8 instead, the second walk still runs out on day 2, the alert stays critical and says the plan doesn't cover it. If the plan's projection showed 24 units on day 2, the mismatch rule also fires: the plan thinks there are about 30 units on hand when there are 4.
+
+**Synthetic data.** The generator builds a simple plan for every item-location (an order lands whenever the next day would end below safety stock, refilling to safety stock + 7 days of demand) and its daily projection. It also injects two plan problems: `plan_gap` (the plan has no order until after lead time + 2 days) and `plan_projection_mismatch` (the plan was built on 10 days of stock while the real on hand covers 1.5 days). Their rates are in `anomaly_rates`.

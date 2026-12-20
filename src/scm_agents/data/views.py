@@ -42,7 +42,36 @@ _ROLLUP: dict[TableName, tuple[list[str], dict[str, str]]] = {
     TableName.FORECAST: (["date"], {"forecast_units": "sum"}),
     TableName.SAFETY_STOCK: (["date"], {"safety_stock_units": "sum", "service_level": "mean",
                                         "lead_time_days": "max", "lead_time_std_days": "max"}),
+    TableName.REPL_PLAN_PROJECTION: (["date"], {"projected_on_hand": "sum"}),
 }
+
+
+def _walk(stock: np.ndarray, rec: np.ndarray, dem: np.ndarray, ss: np.ndarray) -> dict[str, np.ndarray]:
+    """Walk stock forward one day at a time: add that day's receipts, take that day's demand.
+
+    Returns the first stockout day (1-based, NaN if none), units short over the horizon, the first day
+    below safety stock and the lowest stock reached."""
+    n, horizon = dem.shape
+    stockout_day = np.full(n, np.nan)
+    below_ss_day = np.full(n, np.nan)
+    short = np.zeros(n)
+    min_stock = stock.copy()
+    for d in range(horizon):
+        stock = stock + rec[:, d]
+        unmet = np.clip(dem[:, d] - stock, 0, None)
+        newly_out = (unmet > 0.5) & np.isnan(stockout_day)
+        stockout_day[newly_out] = d + 1
+        short += unmet
+        stock = np.clip(stock - dem[:, d], 0, None)
+        below_ss_day[(stock < ss[:, d]) & np.isnan(below_ss_day)] = d + 1
+        min_stock = np.minimum(min_stock, stock)
+    return {"stockout_day": stockout_day, "short": short, "below_ss_day": below_ss_day, "min_stock": min_stock}
+
+
+def _first_day(mask: np.ndarray) -> np.ndarray:
+    """1-based index of the first True per row, NaN when none."""
+    hit = mask.any(axis=1)
+    return np.where(hit, mask.argmax(axis=1) + 1, np.nan)
 
 
 class SupplyChainViews:
@@ -616,20 +645,9 @@ class SupplyChainViews:
                 phased = ss_daily.reindex(idx).to_numpy(dtype=float)
                 ss = np.where(np.isnan(phased), ss, phased)
 
-        n = len(inv)
-        stockout_day = np.full(n, np.nan)
-        below_ss_day = np.full(n, np.nan)
-        short = np.zeros(n)
-        min_stock = stock.copy()
-        for d in range(horizon):
-            stock = stock + rec[:, d]
-            unmet = np.clip(dem[:, d] - stock, 0, None)
-            newly_out = (unmet > 0.5) & np.isnan(stockout_day)
-            stockout_day[newly_out] = d + 1
-            short += unmet
-            stock = np.clip(stock - dem[:, d], 0, None)
-            below_ss_day[(stock < ss[:, d]) & np.isnan(below_ss_day)] = d + 1
-            min_stock = np.minimum(min_stock, stock)
+        committed = _walk(stock, rec, dem, ss)
+        stockout_day, short = committed["stockout_day"], committed["short"]
+        below_ss_day, min_stock = committed["below_ss_day"], committed["min_stock"]
 
         first_receipt = np.where(rec > 0, np.arange(1, horizon + 1), np.inf).min(axis=1)
         out = inv[key_cols + ["location_type", "on_hand", "allocated", "in_transit_qty", "overdue_in_transit_qty",
@@ -653,9 +671,115 @@ class SupplyChainViews:
         extra = [c for c in ("repl_group_id", "item_grain", "wmt_items_in_group") if c in inv.columns]
         if extra:
             out[extra] = inv[extra].to_numpy()
+        out = self._with_plan(out, level, idx, item_ids, targets, stock, rec, dem, ss, horizon)
         if level == Level.ITEM_DC and self.grouped:  # how each WMT item's share of the group demand was set
             used = shares.rename(columns={"share": "demand_share", "share_basis": "demand_share_basis"})
             out = out.merge(used[["item_id", "location_id", "demand_share", "demand_share_basis"]],
                             on=["item_id", "location_id"], how="left")
             out["demand_share"] = out.demand_share.round(3)
         return out.reset_index(drop=True)
+
+    # ------------------------------------------------------------------ replenishment plan
+    def _plan_rows(self, table: TableName, level: Level, item_ids, targets, date_from, date_to) -> pd.DataFrame:
+        """Rows of a replenishment plan table at the requested grain (location_id "ALL" for the network)."""
+        df = self.source.fetch(table, {"item_id": item_ids}, date_from=date_from, date_to=date_to)
+        if df.empty:
+            return df
+        if level != Level.ITEM_DC:
+            df = self._roll(df, table, level == Level.ITEM)
+        if level == Level.ITEM:
+            df = df[df.location_id.isin(set(self.locations().location_id))].copy()
+            df["location_id"] = "ALL"
+            if table in _ROLLUP:
+                extra, agg = _ROLLUP[table]
+                df = df.groupby([*extra, "item_id", "location_id"], as_index=False).agg(agg)
+        else:
+            df = df[df.location_id.isin(targets)].copy()
+        return df
+
+    def _with_plan(self, out: pd.DataFrame, level: Level, idx: pd.MultiIndex, item_ids, targets,
+                   stock: np.ndarray, rec: np.ndarray, dem: np.ndarray, ss: np.ndarray, horizon: int) -> pd.DataFrame:
+        """Add what the replenishment plan says to the projection.
+
+        * Plan orders: the same day-by-day walk, now also counting planned orders on their arrival date
+          (an order whose arrival date has passed is assumed to land ``overdue_assumed_arrival_days`` from
+          today). Tells whether the plan already covers a projected stockout.
+        * Plan projection: the plan's own projected on hand per day; the first day it reaches zero, and
+          what it shows on the day our projection runs out (a big gap means the plan's inputs are stale).
+        """
+        as_of = pd.Timestamp(self.as_of)
+        n = len(out)
+        key_cols = ["item_id", "location_id"]
+        nan = np.full(n, np.nan)
+
+        # --- plan orders
+        has_orders = self.source.has_table(TableName.REPL_PLAN_ORDER)
+        orders = pd.DataFrame()
+        if has_orders:
+            orders = self._plan_rows(TableName.REPL_PLAN_ORDER, level, item_ids, targets, None,
+                                     self.as_of + timedelta(days=horizon))
+            if "status" in orders.columns:
+                orders = orders[orders.status.astype("string").str.lower().fillna("") != "cancelled"]
+            orders = orders[orders.qty > 0].copy()
+        out["plan_orders_loaded"] = has_orders
+        if has_orders and not orders.empty:
+            arr = (orders.arrival_date - as_of).dt.days
+            orders["day"] = arr.where(arr >= 1, self.m.overdue_assumed_arrival_days).clip(upper=horizon + 1)
+            plan = orders.pivot_table(index=key_cols, columns="day", values="qty", aggfunc="sum")
+            plan_rec = plan.reindex(columns=range(1, horizon + 1)).reindex(idx).fillna(0).to_numpy(dtype=float)
+            first = orders.sort_values(["day", "arrival_date"]).groupby(key_cols).first()
+            first = first.reindex(idx)
+            out["plan_order_qty_horizon"] = plan_rec.sum(axis=1)
+            out["next_plan_order_id"] = first.plan_order_id.to_numpy()
+            out["next_plan_order_date"] = [d.date().isoformat() if pd.notna(d) else None for d in first.order_date]
+            out["next_plan_order_arrival_day"] = first.day.to_numpy(dtype=float)
+            out["next_plan_order_qty"] = first.qty.to_numpy(dtype=float)
+        else:
+            plan_rec = np.zeros_like(rec)
+            out["plan_order_qty_horizon"] = 0.0
+            out["next_plan_order_id"] = None
+            out["next_plan_order_date"] = None
+            out["next_plan_order_arrival_day"] = nan
+            out["next_plan_order_qty"] = nan
+        with_plan = _walk(stock, rec + plan_rec, dem, ss)
+        out["with_plan_stockout_day"] = with_plan["stockout_day"]
+        out["with_plan_stockout_date"] = [
+            (self.as_of + timedelta(days=int(d))).isoformat() if not np.isnan(d) else None
+            for d in with_plan["stockout_day"]
+        ]
+        out["with_plan_units_short"] = with_plan["short"].round(1)
+        out["plan_covers_stockout"] = (out.projected_stockout_day.notna() & out.with_plan_stockout_day.isna()
+                                       & has_orders)
+
+        # --- plan projection
+        has_proj = self.source.has_table(TableName.REPL_PLAN_PROJECTION)
+        proj = pd.DataFrame()
+        if has_proj:
+            proj = self._plan_rows(TableName.REPL_PLAN_PROJECTION, level, item_ids, targets,
+                                   self.as_of + timedelta(days=1), self.as_of + timedelta(days=horizon))
+        if has_proj and not proj.empty:
+            proj["day"] = (proj.date - as_of).dt.days
+            grid = proj.pivot_table(index=key_cols, columns="day", values="projected_on_hand", aggfunc="sum")
+            p = grid.reindex(columns=range(1, horizon + 1)).reindex(idx).to_numpy(dtype=float)
+        else:
+            p = np.full((n, horizon), np.nan)
+        loaded = ~np.isnan(p).all(axis=1) if horizon else np.zeros(n, dtype=bool)
+        out["plan_projection_loaded"] = loaded
+        with np.errstate(invalid="ignore"):
+            out["plan_projection_stockout_day"] = _first_day(np.nan_to_num(p, nan=np.inf) <= 0)
+            out["plan_projection_below_ss_day"] = _first_day(np.nan_to_num(p, nan=np.inf) < ss)
+            out["plan_projection_min_on_hand"] = np.where(loaded, np.nanmin(np.where(np.isnan(p), np.inf, p), axis=1)
+                                                          if horizon else np.nan, np.nan)
+        out["plan_projection_stockout_date"] = [
+            (self.as_of + timedelta(days=int(d))).isoformat() if not np.isnan(d) else None
+            for d in out.plan_projection_stockout_day
+        ]
+        # what the plan shows on the day we run out (with plan orders counted)
+        ours = out.with_plan_stockout_day.to_numpy(dtype=float)
+        at = np.full(n, np.nan)
+        hit = ~np.isnan(ours)
+        if hit.any():
+            rows = np.where(hit)[0]
+            at[rows] = p[rows, ours[rows].astype(int) - 1]
+        out["plan_projection_at_our_stockout"] = at
+        return out

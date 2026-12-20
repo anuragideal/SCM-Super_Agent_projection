@@ -1,0 +1,2 @@
+plan_order_id,item_id,location_id,source_id,order_date,arrival_date,qty,status
+PO-000001,1001,1,901,2026-12-17,2026-12-19,24,firm

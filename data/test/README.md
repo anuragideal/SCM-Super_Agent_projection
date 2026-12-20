@@ -13,7 +13,7 @@ Run `python main.py` from the repo root so the relative path resolves.
 
 ## Files
 
-You need all 7 files, saved as **CSV** (Excel: File > Save As > CSV UTF-8). Excel `.xlsx` files are not read.
+You need the first 7 files below; the two replenishment plan files are optional. Save them as **CSV** (Excel: File > Save As > CSV UTF-8). Excel `.xlsx` files are not read.
 Each file here holds one example row so you can see the format. Replace the files with your own data.
 
 | File | Columns (exact names) |
@@ -25,6 +25,18 @@ Each file here holds one example row so you can see the format. Replace the file
 | `sales_history.csv` | date, item_id, location_id, units |
 | `forecast.csv` | date, item_id, location_id, forecast_units |
 | `safety_stock.csv` | item_id, location_id, **date** (optional), service_level (0-1), safety_stock_units, lead_time_days, lead_time_std_days |
+| `repl_plan_order.csv` (optional file) | plan_order_id, item_id, location_id, order_date, arrival_date, qty; **source_id**, **status** (optional) |
+| `repl_plan_projection.csv` (optional file) | date, item_id, location_id, projected_on_hand; **planned_receipts**, **planned_demand** (optional) |
+
+## Replenishment plan (optional files)
+
+- `repl_plan_order.csv`: one row per planned order into a store or DC. `order_date` is the day the plan
+  places it, `arrival_date` the day it should land. Rows with `status` = `cancelled` are ignored.
+- `repl_plan_projection.csv`: the plan's own projected end-of-day stock per item, location and day.
+- With them, a projected stockout says whether the plan already covers it (then it drops to medium and
+  names the planned order to release), and two more checks run: the plan itself projecting zero stock,
+  and the plan showing stock on a day we run out. Leave the files out and those checks are skipped.
+- See section 13 of `docs/how-it-works.md`.
 
 ## Map columns (optional in `locations.csv`)
 
