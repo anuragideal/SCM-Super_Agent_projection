@@ -52,6 +52,8 @@ def test_id_extraction_from_plain_wording(config):
     assert sa.extract_ids("why are stores served by DC 901 out of stock") == {"items": [], "stores": [], "dcs": ["901"], "departments": []}
     assert sa.extract_ids("top 10 items at warehouse #903")["dcs"] == ["903"]
     assert sa.extract_ids("top 10 items at warehouse #903")["items"] == []
+    assert sa.extract_ids("is repl group 500 out of stock at store 1")["items"] == ["500"]
+    assert sa.extract_ids("WMT item 689796875 and replenishment group 12 at DC 901")["items"] == ["689796875", "12"]
 
 
 async def test_unknown_ids_are_reported_not_scanned(config, source):

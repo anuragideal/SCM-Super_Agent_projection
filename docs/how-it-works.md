@@ -35,6 +35,7 @@ Two conventions matter:
 
 * A DC's **demand** is the total sales of the stores it serves.
 * If you name a DC while asking about stores, the agent looks at **the stores served by that DC**.
+* When the item file links WMT items to a **repl group**, stores are looked at per repl group and DCs per WMT item. See section 12.
 
 ### How a question is read
 
@@ -47,6 +48,7 @@ Item, store and DC ids are plain numbers stored as text (for example item `1003`
 | "stores served by DC 901" | DC 901 (and looks at its stores) |
 | "warehouse #903", "sku 1004", "store no. 2" | DC 903, item 1004, store 2 |
 | "out of stock in department 30", "dept 30 and 31 at store 1" | every item in departments 30 (and 31); store 1 |
+| "is repl group 500 out of stock at store 1", "WMT item 689796875 at DC 901" | repl group 500, store 1; WMT item 689796875, DC 901 |
 
 A number only counts as an id when it follows a word like item, sku, product, store, shop, DC, warehouse, department or dept. "Top 10 items" doesn't make 10 an item. These patterns are in the `orchestrator` section of `config/default.yaml`, so they can be changed without touching code.
 
@@ -268,6 +270,7 @@ Things to check in your own files:
 * **Shipment source.** `in_transit.csv` doesn't need an `origin_id` column. The source is read from the location file: a store's shipments come from its parent DC, and a DC's come from a vendor.
 * **Department.** `items.csv` can have an optional `department` column (a number, kept as text like the ids, so `012` and `12` are different). Asking about "department 30" analyses every item in that department. A department with no items is reported as not in the data. With BigQuery, list it under `optional_columns` as `items: [department, chamber]`.
 * **Chamber.** `items.csv` can have an optional `chamber` column (for example Ambient, Chilled, Frozen). When it is there, the chamber is shown with each item in the "Current position" table. With BigQuery, list it under `data_source.bigquery.optional_columns` as `items: [chamber]`.
+* **Repl group and vendor.** `items.csv` can have optional `repl_group_id` and `vendor_id` columns. See section 12. With BigQuery, list them under `optional_columns` as `items: [repl_group_id, vendor_id]`.
 * **Gaps are fine.** An item with no sales, no forecast, no shipments or no safety stock row is still shown, with zeros or blanks where data is missing.
 
 ---
@@ -312,4 +315,37 @@ The web page has two tabs.
 * **Leadership dashboard.** The same view described in section 8, built from live data. It is kept for 5 minutes, and Refresh rebuilds it straight away.
 
 There is no login, because the page only listens on your own computer (127.0.0.1). If it is ever put on a shared server, it needs a login in front of it first.
+
+---
+
+## 12. Repl group and WMT item (item cross-reference)
+
+Many products are bought from more than one vendor. Bananas, for example, come as premium, organic and regular bananas. Each has its own **WMT item number**, but all three belong to one **repl group number**. The tool follows the same rules the business does:
+
+| What | Kept at | Why |
+|---|---|---|
+| Store sales | WMT item | The till records the WMT item that was sold |
+| Forecast | repl group | Sales of all WMT items in the group are added up and forecast together |
+| Store stock, store safety stock | repl group | The store shelf holds "bananas", whichever vendor they came from |
+| Store out of stock | repl group | A store is out of bananas only when the whole group is at zero, not when one vendor's bananas run out |
+| DC stock, DC safety stock | WMT item | The DC plans and ships each vendor's item separately |
+| Shipments (DC to store, vendor to DC) | WMT item | Orders are placed and limited per WMT item |
+
+**How to give it the link.** Add a `repl_group_id` column to `items.csv`: one row per WMT item, with the repl group it belongs to. An optional `vendor_id` column says who supplies each WMT item. Items with a blank repl group are treated on their own, as before.
+
+**What the files can hold.** In the store rows of `inventory_snapshot.csv`, `forecast.csv` and `safety_stock.csv` the `item_id` column can hold either the repl group number or the WMT item numbers. WMT item numbers are added up to their repl group, so use one or the other for a group, not both, or the stock is counted twice. Sales and shipments use WMT item numbers. DC rows use WMT item numbers.
+
+**What each level shows.**
+
+* **Item × store:** one row per repl group per store. Stock is the group's stock, demand is the sales of all its WMT items added together, and shipments on the way are all its WMT items' shipments added together. Out of stock and projected stockout are judged on these group numbers.
+* **Item × DC:** one row per WMT item per DC. Demand is the sales of that WMT item at the stores the DC serves. The store columns (stores below safety stock, store stock) show the item's whole repl group, because that is what the stores hold.
+* **Item (network):** one row per repl group, with stores and DCs added together.
+
+**DC projection.** The forecast is per repl group, but the DC needs a forecast per WMT item to see when each one runs out. The tool splits the group's forecast over its WMT items by their share of the last 28 days of sales at that DC's stores. For example, if premium bananas were 1 in every 8 bananas sold, premium gets 1/8 of the banana forecast. A group with no recent sales at a DC is split equally. Set `metrics.dc_forecast_split: equal` to always split equally.
+
+**Forecast accuracy** is measured per repl group at every level, because that is where forecasting happens.
+
+**Asking about them.** You can name either number: "repl group 500 at store 1" or "WMT item 689796875 at DC 901". At a store, a WMT item is answered with its repl group's numbers. At a DC, a repl group is answered with one row for each of its WMT items. The "Current position" table shows the repl group, and at the DC the vendor, beside each row. Findings say "repl group 500 at store 1" or "WMT item 689796875 at DC 901" so it is clear which one is meant.
+
+**Switching it off.** Set `metrics.store_item_grain: item` to ignore the repl group column and treat every item on its own.
 

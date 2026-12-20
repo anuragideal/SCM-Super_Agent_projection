@@ -53,6 +53,12 @@ shrink posting errors, carrier delays, allocation logic holding stock at the DC,
 parameters, forecast bias, promotions or local events, and phantom inventory. When the evidence is thin,
 say so and lower the confidence. Return one insight for every anomaly_id you are given.
 
+Item cross-reference: when a record has item_grain, item_id is either a repl group (repl_group) or a WMT
+item (wmt_item). One repl group holds several WMT items, often from different vendors (e.g. premium,
+organic and regular bananas). Store stock, sales, forecast and out-of-stock are judged per repl group;
+DC stock and DC -> store orders are per WMT item. A DC short on one WMT item while the group's other
+WMT items have stock is a substitution / vendor issue, not necessarily a store out-of-stock.
+
 Domain notes for this agent:
 {domain_context}"""
 

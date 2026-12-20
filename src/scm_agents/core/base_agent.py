@@ -30,7 +30,11 @@ log = logging.getLogger(__name__)
 
 #: Optional item-file columns shown at the front of the current-position table when present.
 ITEM_POSITION_ATTRS: dict[str, tuple[str, str]] = {"department": ("department", "text"),
-                                                   "chamber": ("chamber", "text")}
+                                                   "chamber": ("chamber", "text"),
+                                                   "repl_group_id": ("repl group", "text"),
+                                                   "vendor_id": ("vendor", "text")}
+#: attributes a repl group takes from its WMT items when they all agree (vendor differs per WMT item)
+GROUP_SHARED_ATTRS = ("department", "chamber")
 
 
 @runtime_checkable
@@ -141,11 +145,19 @@ class BaseAgent(ABC):
         if request.item_ids:
             df, _ = await self.call_tool_df("get_items", item_ids=list(request.item_ids))
             known = set(df["item_id"].astype(str)) if "item_id" in df else set()
+            if "repl_group_id" in df:  # a repl group number is a known id too
+                known |= set(df["repl_group_id"].dropna().astype(str))
             out["items"] = [i for i in request.item_ids if str(i) not in known]
             if item_attrs is not None and "item_id" in df:
                 cols = [c for c in ITEM_POSITION_ATTRS if c in df]
                 for r in df[["item_id", *cols]].to_dict("records"):
                     item_attrs[str(r["item_id"])] = {c: r[c] for c in cols if r[c] is not None and not pd.isna(r[c])}
+                if "repl_group_id" in df:
+                    for grp, members in df.dropna(subset=["repl_group_id"]).groupby("repl_group_id"):
+                        shared = {c: members[c].iloc[0] for c in GROUP_SHARED_ATTRS
+                                  if c in members and members[c].nunique(dropna=False) == 1
+                                  and not pd.isna(members[c].iloc[0])}
+                        item_attrs.setdefault(str(grp), {**shared, "repl_group_id": str(grp)})
         if request.location_ids:
             df, _ = await self.call_tool_df("get_locations")
             known = set(df["location_id"].astype(str)) if "location_id" in df else set()
@@ -310,10 +322,11 @@ class BaseAgent(ABC):
     @staticmethod
     def where(row: dict[str, Any]) -> str:
         loc, kind = row.get("location_id"), row.get("location_type")
+        what = {"repl_group": "repl group", "wmt_item": "WMT item"}.get(str(row.get("item_grain")), "item")
         if not loc or loc == "ALL":
-            return f"item {row.get('item_id')} (all locations)"
+            return f"{what} {row.get('item_id')} (all locations)"
         label = {"store": "store", "dc": "DC"}.get(str(kind), "location")
-        return f"item {row.get('item_id')} at {label} {loc}"
+        return f"{what} {row.get('item_id')} at {label} {loc}"
 
     def positions(self, request: AgentRequest, records: list[dict[str, Any]],
                   item_attrs: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -322,11 +335,17 @@ class BaseAgent(ABC):
         if not self.position_columns or not (request.item_ids or request.location_ids) or not records \
                 or len(records) > limit or not request.params.get("check_ids", True):
             return []
-        keep = ["item_id", "location_id", "location_type", *self.position_columns]
+        keep = ["item_id", "location_id", "location_type", "item_grain", *self.position_columns]
         default_type = {Level.ITEM_STORE: "store", Level.ITEM_DC: "dc"}.get(self._level(request))
         attrs = item_attrs or {}
-        return [{**attrs.get(str(r.get("item_id")), {}), **{k: r.get(k) for k in keep if k in r},
-                 "location_type": r.get("location_type") or default_type} for r in records]
+        rows = []
+        for r in records:
+            row = {**attrs.get(str(r.get("item_id")), {}), **{k: r.get(k) for k in keep if k in r},
+                   "location_type": r.get("location_type") or default_type}
+            if r.get("repl_group_id") and not pd.isna(r.get("repl_group_id")):
+                row["repl_group_id"] = r["repl_group_id"]
+            rows.append(row)
+        return rows
 
     def columns_for(self, rows: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
         """Position columns, led by item attributes such as chamber when the item file has them."""

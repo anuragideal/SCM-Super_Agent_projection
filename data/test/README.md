@@ -18,7 +18,7 @@ Each file here holds one example row so you can see the format. Replace the file
 
 | File | Columns (exact names) |
 |---|---|
-| `items.csv` | item_id, item_name, category, vendor_lead_time_days, **department** (optional, number), **chamber** (optional, e.g. Ambient, Chilled, Frozen) |
+| `items.csv` | item_id, item_name, category, vendor_lead_time_days, **department** (optional, number), **chamber** (optional, e.g. Ambient, Chilled, Frozen), **repl_group_id** (optional), **vendor_id** (optional) |
 | `locations.csv` | location_id, location_type (`store` or `dc`), parent_dc_id (blank for DCs), region, **location_name**, **latitude**, **longitude** (last three optional) |
 | `inventory_snapshot.csv` | snapshot_date, item_id, location_id, on_hand, allocated, on_order |
 | `in_transit.csv` | shipment_id, item_id, destination_id, qty, ship_date, expected_arrival_date, status (`in_transit` or `delivered`); **origin_id** optional (see below) |
@@ -48,6 +48,20 @@ that store's `parent_dc_id`, and a shipment to a DC comes from a vendor (left bl
 "stock for dept 30 at store 1" and the tool looks at every item in that department. It is read as text
 like the ids, so `012` and `12` are different departments. The department is also shown in the
 "Current position" table.
+
+## Repl group and vendor (optional columns in `items.csv`)
+
+When several WMT items share one repl group (for example premium, organic and regular bananas from
+different vendors), give each WMT item its `repl_group_id`, and optionally its `vendor_id`.
+
+- Sales: per WMT item. Shipments: per WMT item. DC rows (stock, safety stock): per WMT item.
+- Store rows of `inventory_snapshot.csv`, `forecast.csv` and `safety_stock.csv`: put the repl group
+  number in `item_id`. WMT item numbers also work and are added up to their group, but don't give both
+  for the same group or it is counted twice.
+- A store is out of stock when the whole repl group is at zero. DCs are checked per WMT item.
+- Leave `repl_group_id` blank for items that are not in a group.
+
+See section 12 of `docs/how-it-works.md` for the full rules.
 
 ## Chamber (optional column in `items.csv`)
 

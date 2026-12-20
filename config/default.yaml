@@ -75,7 +75,7 @@ data_source:
       forecast: fct_forecast_daily
       safety_stock: fct_safety_stock
     columns: {}                 # optional per-table column renames, e.g. {inventory_snapshot: {qty_on_hand: on_hand}}
-    optional_columns: {}        # e.g. {safety_stock: [date], items: [department, chamber]} for optional columns your tables have
+    optional_columns: {}        # e.g. {safety_stock: [date], items: [department, chamber, repl_group_id, vendor_id]} for optional columns your tables have
 
 # --- Metric settings shared by the data views -----------------------------------
 metrics:
@@ -86,6 +86,9 @@ metrics:
   projection_horizon_days: 14         # how far ahead projected stockouts look
   overdue_assumed_arrival_days: 2     # a shipment already past its ETA is assumed to arrive in N days
   safety_stock_lookback_days: 31      # daily safety stock: use the latest row on or before today, up to N days back
+  # Item cross-reference: items.csv may have repl_group_id (one repl group = several WMT items).
+  store_item_grain: repl_group        # repl_group: stores judged per repl group (out of stock = group stock); item: ignore it
+  dc_forecast_split: sales_share      # repl group forecast split to WMT items for DCs: sales_share | equal
 
 # --- MCP server that exposes data tools to agents ---------------------------------
 mcp:
@@ -187,6 +190,7 @@ orchestrator:
   # Group 1 holds the id(s); every run of digits in it is one id. Ids are number-only strings.
   item_id_patterns:
     - '\b(?:items?|skus?|articles?|products?)\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)'
+    - '\b(?:repl(?:enishment)?\.?\s*(?:groups?|grps?))\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)'   # "repl group 500": a repl group number counts as an item id
   store_id_patterns:
     - '\b(?:stores?|shops?|outlets?)\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)'
   dc_id_patterns:

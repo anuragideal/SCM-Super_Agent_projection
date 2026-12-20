@@ -6,6 +6,13 @@ Every view returns one row per *grain*:
 * ``item_store``  - item x store
 * ``item_dc``     - item x DC (DC demand = sum of the stores it serves)
 
+Item cross-reference: when the item file has ``repl_group_id``, one repl group holds several WMT
+items (e.g. premium, organic and regular bananas from different vendors). Sales are recorded per WMT
+item at the store, but store stock, forecast, safety stock and "out of stock" are judged per repl
+group, so store rows are re-keyed to the repl group and added up. DC rows stay per WMT item because
+DC -> store planning and order constraints work per WMT item. The network grain is per repl group.
+Store-side tables may hold either the repl group number or the WMT item numbers in ``item_id``.
+
 The same code runs against synthetic CSVs and BigQuery because sources only return raw rows.
 """
 
@@ -27,11 +34,23 @@ def _lst(values: Iterable[str] | None) -> list[str] | None:
     return list(values) if values else None
 
 
+#: How rows of a store-side table are added up when WMT items are re-keyed to their repl group:
+#: (extra key columns besides item_id + location, column -> aggregation).
+_ROLLUP: dict[TableName, tuple[list[str], dict[str, str]]] = {
+    TableName.INVENTORY_SNAPSHOT: (["snapshot_date"], {"on_hand": "sum", "allocated": "sum", "on_order": "sum"}),
+    TableName.SALES_HISTORY: (["date"], {"units": "sum"}),
+    TableName.FORECAST: (["date"], {"forecast_units": "sum"}),
+    TableName.SAFETY_STOCK: (["date"], {"safety_stock_units": "sum", "service_level": "mean",
+                                        "lead_time_days": "max", "lead_time_std_days": "max"}),
+}
+
+
 class SupplyChainViews:
     def __init__(self, source: DataSource, metrics: MetricsConfig | None = None):
         self.source = source
         self.m = metrics or MetricsConfig()
         self._locations: pd.DataFrame | None = None
+        self._groups: dict[str, str] | None = None
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -42,6 +61,131 @@ class SupplyChainViews:
         if self._locations is None:
             self._locations = self.source.fetch(TableName.LOCATIONS)
         return self._locations
+
+    # ------------------------------------------------------------------ item cross-reference
+    def item_groups(self) -> dict[str, str]:
+        """WMT item -> repl group from ``items.repl_group_id``. Empty when the column is absent or
+        ``metrics.store_item_grain`` is ``item``; then every item is judged on its own as before."""
+        if self._groups is None:
+            groups: dict[str, str] = {}
+            if self.m.store_item_grain == "repl_group":
+                items = self.source.fetch(TableName.ITEMS)
+                if "repl_group_id" in items.columns:
+                    rg = items.repl_group_id.astype("string").str.strip()
+                    ok = (rg.notna() & (rg != "")).to_numpy(dtype=bool)
+                    groups = dict(zip(items.item_id[ok].astype(str), rg[ok].astype(str)))
+            self._groups = groups
+        return self._groups
+
+    @property
+    def grouped(self) -> bool:
+        return bool(self.item_groups())
+
+    def group_members(self) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for item, grp in self.item_groups().items():
+            out.setdefault(grp, []).append(item)
+        return out
+
+    def to_group(self, ids: pd.Series) -> pd.Series:
+        """Repl group of each id (a WMT item); any other id (a repl group, an ungrouped item) is kept."""
+        g = self.item_groups()
+        return ids.map(lambda i: g.get(i, i)).astype(object)
+
+    def _related_ids(self, item_ids: list[str] | None) -> list[str] | None:
+        """Ids to fetch to answer for ``item_ids``: the ids, their repl groups and every WMT item of those groups."""
+        if not item_ids or not self.grouped:
+            return item_ids
+        g, members = self.item_groups(), self.group_members()
+        groups = {g.get(i, i) for i in item_ids}
+        out = set(item_ids) | groups
+        for grp in groups:
+            out |= set(members.get(grp, []))
+        return sorted(out)
+
+    def _keep_requested(self, df: pd.DataFrame, item_ids: list[str] | None, wmt_rows: bool) -> pd.DataFrame:
+        """Drop rows fetched only as context. ``wmt_rows``: the rows are WMT items (DC grain), so a requested
+        repl group means its WMT items; otherwise rows are repl groups, so a requested WMT item means its group."""
+        if not item_ids or not self.grouped or df.empty:
+            return df
+        g, members = self.item_groups(), self.group_members()
+        req = set(item_ids)
+        keep = req | ({m for i in req for m in members.get(i, [])} if wmt_rows else {g.get(i, i) for i in req})
+        return df[df.item_id.isin(keep)]
+
+    def _roll(self, df: pd.DataFrame, table: TableName, everywhere: bool = False,
+              loc_col: str = "location_id") -> pd.DataFrame:
+        """Re-key store rows (all rows when ``everywhere``) from WMT item to repl group and add them up."""
+        if not self.grouped or df.empty:
+            return df
+        rows = pd.Series(True, index=df.index) if everywhere else df[loc_col].isin(set(self._store_to_dc()))
+        rekey = rows & df.item_id.isin(set(self.item_groups()))
+        if not rekey.any():
+            return df
+        moved = df[rekey].copy()
+        moved["item_id"] = self.to_group(moved.item_id)
+        if table in _ROLLUP:
+            extra, agg = _ROLLUP[table]
+            keys = [c for c in extra if c in moved.columns] + ["item_id", loc_col]
+            agg = {c: f for c, f in agg.items() if c in moved.columns}
+            agg.update({c: "first" for c in moved.columns if c not in keys and c not in agg})
+            moved = moved.groupby(keys, dropna=False, sort=False).agg(agg).reset_index()[list(df.columns)]
+        return pd.concat([df[~rekey], moved], ignore_index=True)
+
+    def _annotate(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Add ``repl_group_id`` and ``item_grain`` (wmt_item | repl_group) when the cross-reference is in use."""
+        if not self.grouped or "item_id" not in df.columns:
+            return df
+        g, members = self.item_groups(), self.group_members()
+        df = df.copy()
+        df["repl_group_id"] = df.item_id.map(lambda i: g.get(i) or (i if i in members else None))
+        df["item_grain"] = df.item_id.map(lambda i: "wmt_item" if i in g else ("repl_group" if i in members else "item"))
+        df["wmt_items_in_group"] = df.repl_group_id.map(lambda r: len(members.get(r, [])) if r else None)
+        return df
+
+    def _item_shares(self, item_ids: list[str] | None, store_ids: list[str]) -> pd.DataFrame:
+        """Share of each WMT item in its repl group's sales per DC (repl_group_id, location_id, item_id, share).
+
+        Used to split a repl group's store forecast over its WMT items for the DC projection. Groups with no
+        sales at a DC (or ``dc_forecast_split: equal``) are split equally over their WMT items."""
+        members = self.group_members()
+        eq = pd.DataFrame([(grp, it, 1 / len(its)) for grp, its in members.items() for it in its],
+                          columns=["repl_group_id", "item_id", "share"])
+        if self.m.dc_forecast_split == "equal":
+            return eq
+        sales = self.source.fetch(TableName.SALES_HISTORY, {"item_id": item_ids, "location_id": store_ids},
+                                  date_from=self.as_of - timedelta(days=self.m.demand_lookback_days), date_to=self.as_of)
+        sales = sales[sales.item_id.isin(set(self.item_groups()))]
+        if sales.empty:
+            return eq
+        sales["location_id"] = sales.location_id.map(self._store_to_dc()).astype(object)
+        by = sales.groupby(["item_id", "location_id"]).units.sum().reset_index()
+        by["repl_group_id"] = self.to_group(by.item_id)
+        total = by.groupby(["repl_group_id", "location_id"]).units.transform("sum")
+        by = by[total > 0]
+        by["share"] = by.units / total[total > 0]
+        return by[["repl_group_id", "location_id", "item_id", "share"]]
+
+    def _split_group_forecast(self, fc: pd.DataFrame, item_ids, store_ids) -> pd.DataFrame:
+        """DC forecast rows keyed by repl group -> one row per WMT item, by sales share (see :meth:`_item_shares`)."""
+        g, members = self.item_groups(), self.group_members()
+        is_group = (fc.item_id.isin(set(members)) & ~fc.item_id.isin(set(g))).to_numpy(dtype=bool)
+        if not is_group.any():
+            return fc
+        grp = fc[is_group].rename(columns={"item_id": "repl_group_id"})
+        shares = self._item_shares(item_ids, store_ids)
+        if "location_id" in shares:
+            by_dc = grp.merge(shares, on=["repl_group_id", "location_id"], how="inner")
+            covered = grp.set_index(["repl_group_id", "location_id"]).index.isin(
+                shares.set_index(["repl_group_id", "location_id"]).index)
+            rest = grp[~covered]
+        else:
+            by_dc, rest = grp.iloc[0:0].assign(item_id=None, share=None), grp
+        equal = rest.merge(pd.DataFrame([(k, it, 1 / len(v)) for k, v in members.items() for it in v],
+                                        columns=["repl_group_id", "item_id", "share"]), on="repl_group_id")
+        split = pd.concat([by_dc, equal], ignore_index=True)
+        split["forecast_units"] = split.forecast_units * split.share
+        return pd.concat([fc[~is_group], split[list(fc.columns)]], ignore_index=True)
 
     def _scope(self, level: Level, location_ids: list[str] | None) -> tuple[list[str], list[str]]:
         """Return (target locations at this grain, store locations needed for demand)."""
@@ -60,7 +204,8 @@ class SupplyChainViews:
         # item level: the whole network
         return loc.location_id.tolist(), stores.location_id.tolist()
 
-    def safety_stock(self, filters, horizon_days: int = 0) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    def safety_stock(self, filters, horizon_days: int = 0,
+                     roll: str | None = None) -> tuple[pd.DataFrame, pd.DataFrame | None]:
         """Safety stock in effect today, plus (for time-phased data) the value for each future day.
 
         Returns ``(today, daily)``. ``today`` has one row per item-location. When the table has a
@@ -68,13 +213,16 @@ class SupplyChainViews:
         before the as-of date (or the first one after it if the plan starts later), and ``daily`` is
         indexed by (item_id, location_id) with columns 1..horizon_days holding that day's safety
         stock (carried forward over missing days). Without a ``date`` column ``daily`` is None and
-        the single row applies to every day.
+        the single row applies to every day. ``roll`` ("stores" or "all") re-keys WMT items to their
+        repl group first (see :meth:`_roll`).
         """
         keys = ["item_id", "location_id"]
         as_of = pd.Timestamp(self.as_of)
         ss = self.source.fetch(TableName.SAFETY_STOCK, filters,
                                date_from=self.as_of - timedelta(days=self.m.safety_stock_lookback_days),
                                date_to=self.as_of + timedelta(days=max(horizon_days, 0)))
+        if roll:
+            ss = self._roll(ss, TableName.SAFETY_STOCK, everywhere=roll == "all")
         if "date" not in ss.columns or ss["date"].isna().all():
             return ss.drop(columns=["date"], errors="ignore"), None
         ss = ss.dropna(subset=["date"]).sort_values("date")
@@ -95,7 +243,7 @@ class SupplyChainViews:
         st = loc[loc.location_type == "store"]
         return dict(zip(st.location_id, st.parent_dc_id))
 
-    def _demand_stats(self, item_ids, store_ids, days: int) -> pd.DataFrame:
+    def _demand_stats(self, item_ids, store_ids, days: int, roll: bool = False) -> pd.DataFrame:
         """Average / std daily demand per item x store over the last ``days`` days, plus last sale date."""
         as_of = self.as_of
         sales = self.source.fetch(
@@ -104,6 +252,8 @@ class SupplyChainViews:
             date_from=as_of - timedelta(days=max(days, 90)),
             date_to=as_of,
         )
+        if roll:  # store demand per repl group
+            sales = self._roll(sales, TableName.SALES_HISTORY)
         if sales.empty:
             return pd.DataFrame(columns=["item_id", "location_id", "avg_daily_demand", "std_daily_demand",
                                          "hist_avg_daily_demand", "last_sale_date"])
@@ -130,10 +280,14 @@ class SupplyChainViews:
         targets, stores = self._scope(level, location_ids)
         as_of = self.as_of
         loc_type = self.locations().set_index("location_id").location_type
+        requested, item_ids = item_ids, self._related_ids(item_ids)
+        everywhere = level == Level.ITEM  # network rows are per repl group, DCs included
 
         snap = self.source.fetch(TableName.INVENTORY_SNAPSHOT, {"item_id": item_ids, "location_id": targets + stores},
                                  date_from=as_of, date_to=as_of)
+        snap = self._roll(snap, TableName.INVENTORY_SNAPSHOT, everywhere)
         transit = self.source.fetch(TableName.IN_TRANSIT, {"item_id": item_ids, "destination_id": targets + stores})
+        transit = self._roll(transit, TableName.IN_TRANSIT, everywhere, loc_col="destination_id")
         transit = transit[transit.status == "in_transit"].copy()
         grace = pd.Timestamp(as_of - timedelta(days=self.m.overdue_grace_days))
         transit["days_overdue"] = (pd.Timestamp(as_of) - transit.expected_arrival_date).dt.days.clip(lower=0)
@@ -145,8 +299,9 @@ class SupplyChainViews:
             open_shipments=("shipment_id", "count"),
         ).reset_index().rename(columns={"destination_id": "location_id"})
 
-        ss, _ = self.safety_stock({"item_id": item_ids, "location_id": targets + stores})
-        demand = self._demand_stats(item_ids, stores, self.m.demand_lookback_days)
+        ss, _ = self.safety_stock({"item_id": item_ids, "location_id": targets + stores},
+                                  roll="all" if everywhere else "stores")
+        demand = self._demand_stats(item_ids, stores, self.m.demand_lookback_days, roll=True)
 
         base = snap[["item_id", "location_id", "on_hand", "allocated", "on_order"]]
         base = base.merge(tr, on=["item_id", "location_id"], how="left")
@@ -164,6 +319,8 @@ class SupplyChainViews:
 
         if level == Level.ITEM_STORE:
             out = store_rows[store_rows.location_id.isin(targets)].drop(columns=["last_sale_date"])
+        elif level == Level.ITEM_DC and self.grouped:
+            out = self._dc_rows_grouped(base[base.location_id.isin(targets)], store_rows, item_ids, stores)
         elif level == Level.ITEM_DC:
             s2d = self._store_to_dc()
             store_rows["dc_id"] = store_rows.location_id.map(s2d)
@@ -196,7 +353,32 @@ class SupplyChainViews:
         out["days_of_supply"] = (out.on_hand.clip(lower=0) / demand_safe).round(1)
         out["days_of_supply_incl_transit"] = ((out.on_hand.clip(lower=0) + out.in_transit_qty) / demand_safe).round(1)
         out["level"] = level.value
-        return out.reset_index(drop=True).round(3)
+        out = self._keep_requested(out, requested, wmt_rows=level == Level.ITEM_DC)
+        return self._annotate(out).reset_index(drop=True).round(3)
+
+    def _dc_rows_grouped(self, dc_rows: pd.DataFrame, store_rows: pd.DataFrame, item_ids, stores) -> pd.DataFrame:
+        """DC rows (per WMT item) when stores are judged per repl group.
+
+        Demand of a WMT item at a DC = its own sales at the stores that DC serves (sales are recorded per
+        WMT item). The store-side figures (stores below safety stock, store stock) are per repl group, so
+        a DC row shows those of its item's repl group."""
+        s2d = self._store_to_dc()
+        raw = self._demand_stats(item_ids, stores, self.m.demand_lookback_days, roll=False)
+        raw["location_id"] = raw.location_id.map(s2d).astype(object)
+        dem = raw.groupby(["item_id", "location_id"]).agg(
+            avg_daily_demand=("avg_daily_demand", "sum"),
+            hist_avg_daily_demand=("hist_avg_daily_demand", "sum")).reset_index()
+        store_rows = store_rows.assign(location_id=store_rows.location_id.map(s2d).astype(object))
+        child = store_rows.groupby(["item_id", "location_id"]).agg(
+            child_stores=("below_ss", "count"),
+            child_stores_below_ss=("below_ss", "sum"),
+            child_store_on_hand=("on_hand", "sum"),
+        ).reset_index().rename(columns={"item_id": "_group"})
+        child["share_stores_below_ss"] = child.child_stores_below_ss / child.child_stores
+        out = dc_rows.assign(_group=self.to_group(dc_rows.item_id))
+        out = out.merge(dem, on=["item_id", "location_id"], how="left")
+        out = out.merge(child, on=["_group", "location_id"], how="left").drop(columns=["_group"])
+        return out
 
     def in_transit_detail(
         self, item_ids: Iterable[str] | None = None, location_ids: Iterable[str] | None = None, overdue_only: bool = False
@@ -207,7 +389,7 @@ class SupplyChainViews:
         df["days_overdue"] = (pd.Timestamp(as_of) - df.expected_arrival_date).dt.days.clip(lower=0)
         if overdue_only:
             df = df[df.days_overdue > self.m.overdue_grace_days]
-        return df.sort_values("days_overdue", ascending=False).reset_index(drop=True)
+        return self._annotate(df.sort_values("days_overdue", ascending=False).reset_index(drop=True))
 
     # ------------------------------------------------------------------ safety stock
     def safety_stock_position(
@@ -220,13 +402,17 @@ class SupplyChainViews:
         """
         level = Level(level)
         inv = self.inventory_position(level, item_ids, location_ids)
-        item_ids = _lst(item_ids)
+        requested = _lst(item_ids)
+        item_ids = self._related_ids(requested)
         targets, stores = self._scope(level, _lst(location_ids))
-        ss, _ = self.safety_stock({"item_id": item_ids, "location_id": targets + stores})
+        ss, _ = self.safety_stock({"item_id": item_ids, "location_id": targets + stores},
+                                  roll="all" if level == Level.ITEM else "stores")
 
         lookback = max(self.m.demand_lookback_days, 56)
         sales = self.source.fetch(TableName.SALES_HISTORY, {"item_id": item_ids, "location_id": stores},
                                   date_from=self.as_of - timedelta(days=lookback), date_to=self.as_of)
+        if level != Level.ITEM_DC:  # store / network demand per repl group; DC demand stays per WMT item
+            sales = self._roll(sales, TableName.SALES_HISTORY)
         if level == Level.ITEM_DC:
             sales["location_id"] = sales.location_id.map(self._store_to_dc()).astype(object)
         elif level == Level.ITEM:
@@ -267,15 +453,20 @@ class SupplyChainViews:
         if level == Level.ITEM:
             out["location_id"] = None
         out["level"] = level.value
-        return out.round(3).reset_index(drop=True)
+        out = self._keep_requested(out, requested, wmt_rows=level == Level.ITEM_DC)
+        return self._annotate(out).round(3).reset_index(drop=True)
 
     # ------------------------------------------------------------------ forecast
     def forecast_accuracy(
         self, level: Level, item_ids: Iterable[str] | None = None, location_ids: Iterable[str] | None = None,
     ) -> pd.DataFrame:
-        """Bias and WAPE over the lookback window, recent demand spike ratio and forward forecast."""
+        """Bias and WAPE over the lookback window, recent demand spike ratio and forward forecast.
+
+        With the item cross-reference, accuracy is measured per repl group at every grain, because that
+        is where forecasting happens (WMT item sales are added up to their group)."""
         level = Level(level)
-        item_ids = _lst(item_ids)
+        requested = _lst(item_ids)
+        item_ids = self._related_ids(requested)
         _, stores = self._scope(level, _lst(location_ids))
         as_of = self.as_of
         lb = self.m.forecast_accuracy_lookback_days
@@ -286,6 +477,8 @@ class SupplyChainViews:
                                   date_from=start, date_to=as_of)
         fc = self.source.fetch(TableName.FORECAST, {"item_id": item_ids, "location_id": stores},
                                date_from=start, date_to=as_of + timedelta(days=28))
+        sales = self._roll(sales, TableName.SALES_HISTORY)
+        fc = self._roll(fc, TableName.FORECAST)
         df = fc.merge(sales, on=["date", "item_id", "location_id"], how="left")
         if level == Level.ITEM_DC:
             df["location_id"] = df.location_id.map(self._store_to_dc()).astype(object)
@@ -322,7 +515,8 @@ class SupplyChainViews:
         if level == Level.ITEM_STORE and location_ids:
             out = out[out.location_id.isin(stores)]
         out["level"] = level.value
-        return out.round(3).reset_index(drop=True)
+        out = self._keep_requested(out, requested, wmt_rows=False)
+        return self._annotate(out).round(3).reset_index(drop=True)
 
     # ------------------------------------------------------------------ projection
     def projected_stockouts(
@@ -350,6 +544,7 @@ class SupplyChainViews:
         inv = self.inventory_position(level, item_ids, location_ids)
         if inv.empty:
             return inv
+        item_ids = self._related_ids(item_ids)
         targets, stores = self._scope(level, location_ids)
         as_of = pd.Timestamp(self.as_of)
         key_cols = ["item_id", "location_id"]
@@ -361,7 +556,11 @@ class SupplyChainViews:
                                date_to=self.as_of + timedelta(days=horizon))
         if level == Level.ITEM_DC:
             fc["location_id"] = fc.location_id.map(self._store_to_dc()).astype(object)
-        elif level == Level.ITEM:
+            if self.grouped:  # DCs plan per WMT item: split each repl group's forecast over its items
+                fc = self._split_group_forecast(fc, item_ids, stores)
+        else:
+            fc = self._roll(fc, TableName.FORECAST)
+        if level == Level.ITEM:
             fc["location_id"] = "ALL"
         fc["day"] = (fc.date - as_of).dt.days
         demand = fc.pivot_table(index=key_cols, columns="day", values="forecast_units", aggfunc="sum")
@@ -369,6 +568,8 @@ class SupplyChainViews:
 
         # --- receipts per day from open shipments
         tr = self.source.fetch(TableName.IN_TRANSIT, {"item_id": item_ids})
+        if level != Level.ITEM_DC:
+            tr = self._roll(tr, TableName.IN_TRANSIT, level == Level.ITEM, loc_col="destination_id")
         tr = tr[tr.status == "in_transit"].copy()
         loc_type = self.locations().set_index("location_id").location_type
         if level == Level.ITEM_STORE:
@@ -394,7 +595,7 @@ class SupplyChainViews:
         ss_today = inv.safety_stock_units.fillna(0).to_numpy(dtype=float)
         ss = np.repeat(ss_today[:, None], horizon, axis=1)  # one value per day
         if level != Level.ITEM:  # time-phased safety stock: each day's own value
-            _, ss_daily = self.safety_stock({"item_id": item_ids, "location_id": targets}, horizon)
+            _, ss_daily = self.safety_stock({"item_id": item_ids, "location_id": targets}, horizon, roll="stores")
             if ss_daily is not None:
                 phased = ss_daily.reindex(idx).to_numpy(dtype=float)
                 ss = np.where(np.isnan(phased), ss, phased)
@@ -433,4 +634,7 @@ class SupplyChainViews:
         if level == Level.ITEM:
             out["location_id"] = None
         out["level"] = level.value
+        extra = [c for c in ("repl_group_id", "item_grain", "wmt_items_in_group") if c in inv.columns]
+        if extra:
+            out[extra] = inv[extra].to_numpy()
         return out.reset_index(drop=True)

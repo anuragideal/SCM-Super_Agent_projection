@@ -98,6 +98,9 @@ OPTIONAL_COLUMNS: dict[TableName, dict[str, str]] = {
     TableName.ITEMS: {
         "chamber": "Storage chamber the item is kept in (e.g. Ambient, Chilled, Frozen)",
         "department": "Department number the item belongs to (read as text, like the ids)",
+        "repl_group_id": "Replenishment group the WMT item rolls up to. Several WMT items (e.g. from different "
+                         "vendors) share one repl group; store stock, sales and forecast are judged per group",
+        "vendor_id": "Vendor that supplies this WMT item (shown only)",
     },
     TableName.IN_TRANSIT: {
         "origin_id": "Shipping DC or vendor. When absent or blank it is read from locations.parent_dc_id "
@@ -111,7 +114,8 @@ OPTIONAL_COLUMNS: dict[TableName, dict[str, str]] = {
 }
 
 # id columns are always strings (BigQuery STRING), even when they hold only digits
-ID_COLUMNS = ("item_id", "location_id", "origin_id", "destination_id", "parent_dc_id", "shipment_id", "department")
+ID_COLUMNS = ("item_id", "location_id", "origin_id", "destination_id", "parent_dc_id", "shipment_id", "department",
+              "repl_group_id", "vendor_id")
 
 Filters = dict[str, Iterable[Any]]
 

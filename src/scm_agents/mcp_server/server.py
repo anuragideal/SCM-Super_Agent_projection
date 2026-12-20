@@ -87,14 +87,22 @@ def build_mcp_server(config: AppConfig, source: DataSource | None = None) -> Fas
 
     @mcp.tool()
     def get_items(item_ids: list[str] | None = None, departments: list[str] | None = None) -> dict[str, Any]:
-        """Item master data: name, category, vendor lead time, plus chamber and department when the item
-        file has them. ``departments`` returns the items of those department numbers."""
+        """Item master data: name, category, vendor lead time, plus chamber, department, repl group and
+        vendor when the item file has them. ``departments`` returns the items of those department numbers.
+        An id in ``item_ids`` may also be a repl group number: its WMT items are returned."""
         from scm_agents.data.base import TableName
 
-        filters: dict[str, Any] = {"item_id": item_ids}
+        filters: dict[str, Any] = {}
         if departments:
             filters["department"] = [str(d) for d in departments]
-        return _envelope(views, source.fetch(TableName.ITEMS, filters))
+        df = source.fetch(TableName.ITEMS, filters)
+        if item_ids:
+            ids = {str(i) for i in item_ids}
+            hit = df.item_id.isin(ids)
+            if "repl_group_id" in df.columns:
+                hit |= df.repl_group_id.isin(ids)
+            df = df[hit]
+        return _envelope(views, df)
 
     @mcp.tool()
     def get_data_health() -> dict[str, Any]:

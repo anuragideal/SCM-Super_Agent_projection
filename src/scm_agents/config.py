@@ -97,6 +97,12 @@ class MetricsConfig(BaseModel):
     projection_horizon_days: int = 14
     overdue_assumed_arrival_days: int = 2
     safety_stock_lookback_days: int = 31   # daily safety stock: how far back to find the row in effect today
+    # Item cross-reference (items.repl_group_id): one repl group holds several WMT items.
+    # repl_group: store inventory, sales, forecast and out-of-stock are judged per repl group x store,
+    #             DC rows stay per WMT item (DC -> store planning). item: ignore the cross-reference.
+    store_item_grain: Literal["repl_group", "item"] = "repl_group"
+    # how a repl group's store forecast is split over its WMT items for the DC projection
+    dc_forecast_split: Literal["sales_share", "equal"] = "sales_share"
 
 
 class MCPConfig(BaseModel):
@@ -135,7 +141,8 @@ class OrchestratorConfig(BaseModel):
     # Regexes that pull ids out of a question. Group 1 holds one id or a list ("1001, 1002 and 1003");
     # every run of digits in it becomes an id.
     item_id_patterns: list[str] = Field(default_factory=lambda: [
-        r"\b(?:items?|skus?|articles?|products?)\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)"])
+        r"\b(?:items?|skus?|articles?|products?)\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)",
+        r"\b(?:repl(?:enishment)?\.?\s*(?:groups?|grps?))\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)"])
     store_id_patterns: list[str] = Field(default_factory=lambda: [
         r"\b(?:stores?|shops?|outlets?)\s*(?:#|no\.?|number|ids?)?\s*[:=]?\s*(\d+(?:\s*(?:,|&|/|and|or)\s*\d+)*)"])
     dc_id_patterns: list[str] = Field(default_factory=lambda: [
