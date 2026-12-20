@@ -195,3 +195,41 @@ async def test_dashboard_and_map_with_repl_groups(tmp_path):
         snap = await build_snapshot(rt, reason_with_llm=False)
         net = await build_network(rt, config)
     assert snap and net
+
+
+def test_dc_run_out_prorates_group_demand_by_actual_sales_pct(tmp_path):
+    """Worked example from docs/how-it-works.md section 12."""
+    folder = _write(tmp_path)
+    # a second DC whose store has the banana forecast but no banana sales yet, and an item that never sells
+    loc = pd.read_csv(folder / "locations.csv", dtype=str)
+    loc.loc[len(loc)] = ["902", "dc", None, "South"]
+    loc.loc[len(loc)] = ["3", "store", "902", "South"]
+    loc.to_csv(folder / "locations.csv", index=False)
+    fc = pd.read_csv(folder / "forecast.csv", dtype={"item_id": str, "location_id": str})
+    fc = pd.concat([fc, fc[(fc.location_id == "1") & (fc.item_id == GROUP)].assign(location_id="3")])
+    fc.to_csv(folder / "forecast.csv", index=False)
+    snap = pd.read_csv(folder / "inventory_snapshot.csv", dtype={"item_id": str, "location_id": str})
+    snap = pd.concat([snap, snap[snap.location_id == "901"].assign(location_id="902")])
+    snap.to_csv(folder / "inventory_snapshot.csv", index=False)
+    v = SupplyChainViews(CsvDataSource(folder))
+
+    shares = v.item_sales_shares([GROUP], ["901", "902"]).set_index(["location_id", "item_id"])
+    assert shares.loc[("901", PREMIUM)].share == pytest.approx(1 / 8)   # 1 of every 8 bananas sold
+    assert shares.loc[("901", REGULAR)].share == pytest.approx(5 / 8)
+    assert shares.loc[("901", PREMIUM)].share_basis == "dc_stores"
+    assert shares.loc[("902", PREMIUM)].share_basis == "network"        # no sales at DC 902's stores yet
+    assert shares.loc[("902", ORGANIC)].share == pytest.approx(2 / 8)
+
+    proj = v.projected_stockouts(Level.ITEM_DC)
+    p = _row(proj, PREMIUM, "901")
+    assert p.demand_share == pytest.approx(0.125) and p.demand_share_basis == "dc_stores"
+    assert _row(proj, PREMIUM, "902").forecast_demand_horizon == pytest.approx(8 * 14 / 8)
+
+
+def test_wmt_item_with_no_sales_gets_no_dc_demand(tmp_path):
+    folder = _write(tmp_path)
+    sales = pd.read_csv(folder / "sales_history.csv", dtype={"item_id": str, "location_id": str})
+    sales[sales.item_id != PREMIUM].to_csv(folder / "sales_history.csv", index=False)
+    proj = SupplyChainViews(CsvDataSource(folder)).projected_stockouts(Level.ITEM_DC)
+    assert _row(proj, PREMIUM, "901").forecast_demand_horizon == 0
+    assert _row(proj, ORGANIC, "901").demand_share == pytest.approx(2 / 7, abs=1e-3)

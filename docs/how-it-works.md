@@ -341,7 +341,32 @@ Many products are bought from more than one vendor. Bananas, for example, come a
 * **Item × DC:** one row per WMT item per DC. Demand is the sales of that WMT item at the stores the DC serves. The store columns (stores below safety stock, store stock) show the item's whole repl group, because that is what the stores hold.
 * **Item (network):** one row per repl group, with stores and DCs added together.
 
-**DC projection.** The forecast is per repl group, but the DC needs a forecast per WMT item to see when each one runs out. The tool splits the group's forecast over its WMT items by their share of the last 28 days of sales at that DC's stores. For example, if premium bananas were 1 in every 8 bananas sold, premium gets 1/8 of the banana forecast. A group with no recent sales at a DC is split equally. Set `metrics.dc_forecast_split: equal` to always split equally.
+**When will a DC run out of each WMT item?** The forecast is made per repl group, but the DC holds each WMT item separately, so it needs a daily demand per WMT item. The tool works it out from actual store sales:
+
+1. Add up the repl group's forecast over the stores this DC serves. That is the group's demand on the DC, day by day.
+2. Look at what those stores actually sold over the last 28 days, per WMT item (`metrics.dc_split_lookback_days`).
+3. Each WMT item's sales % = its units sold divided by the units sold of the whole group at those stores.
+4. Each WMT item's daily demand on the DC = the group's daily demand × that item's sales %.
+5. Walk day by day as in section 4: start from the DC's stock of that WMT item, add its shipments on the day they arrive, take away its daily demand. The first day stock can't cover demand is the run-out day.
+
+*Worked example.* DC 901 serves stores whose banana repl group forecast adds up to 800 a week. Over the last 28 days those stores actually sold 2,800 regular, 800 organic and 400 premium bananas, so 4,000 in all:
+
+| WMT item | Sold (28 days) | Sales % | Demand on DC 901 | DC stock | First day short |
+|---|---|---|---|---|---|
+| Regular | 2,800 | 70% | 560 a week (80 a day) | 1,200 | day 16 (stock lasts exactly 15 days) |
+| Organic | 800 | 20% | 160 a week (about 23 a day) | 300 | day 14 |
+| Premium | 400 | 10% | 80 a week (about 11 a day) | 200 | day 18 |
+
+If a shipment of premium bananas lands before then, the run-out day moves out by as many days as the shipment covers. The result shows the sales % used (`demand_share`) and where it came from (`demand_share_basis`).
+
+Special cases:
+
+* A WMT item that sold nothing at this DC's stores gets 0%, so no demand. That fits a new or delisted vendor item.
+* If the whole group sold nothing at this DC's stores (for example a new DC), the % comes from the group's sales across all stores (basis `network`).
+* If the group sold nothing anywhere, the demand is split equally (basis `equal`). Setting `metrics.dc_forecast_split: equal` always splits equally.
+* If the group has no forecast, each WMT item's own recent sales rate is used, the same fallback as section 4.
+
+The DC's "days of supply" and the stockout checks that don't look ahead also use the WMT item's own actual sales at the stores the DC serves.
 
 **Forecast accuracy** is measured per repl group at every level, because that is where forecasting happens.
 

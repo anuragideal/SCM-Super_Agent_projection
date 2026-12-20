@@ -88,7 +88,8 @@ metrics:
   safety_stock_lookback_days: 31      # daily safety stock: use the latest row on or before today, up to N days back
   # Item cross-reference: items.csv may have repl_group_id (one repl group = several WMT items).
   store_item_grain: repl_group        # repl_group: stores judged per repl group (out of stock = group stock); item: ignore it
-  dc_forecast_split: sales_share      # repl group forecast split to WMT items for DCs: sales_share | equal
+  dc_forecast_split: sales_share      # DC run-out per WMT item: group forecast x item's % of actual store sales | equal
+  dc_split_lookback_days: 28          # days of actual store sales used for each WMT item's sales %
 
 # --- MCP server that exposes data tools to agents ---------------------------------
 mcp:

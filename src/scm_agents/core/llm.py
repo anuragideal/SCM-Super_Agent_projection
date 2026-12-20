@@ -58,6 +58,9 @@ item (wmt_item). One repl group holds several WMT items, often from different ve
 organic and regular bananas). Store stock, sales, forecast and out-of-stock are judged per repl group;
 DC stock and DC -> store orders are per WMT item. A DC short on one WMT item while the group's other
 WMT items have stock is a substitution / vendor issue, not necessarily a store out-of-stock.
+At a DC, a WMT item's forecast demand is the group forecast x demand_share (its % of the group's
+actual store sales; demand_share_basis says whether that % came from this DC's stores, the network or
+an equal split).
 
 Domain notes for this agent:
 {domain_context}"""

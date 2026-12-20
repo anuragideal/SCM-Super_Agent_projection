@@ -143,49 +143,65 @@ class SupplyChainViews:
         df["wmt_items_in_group"] = df.repl_group_id.map(lambda r: len(members.get(r, [])) if r else None)
         return df
 
-    def _item_shares(self, item_ids: list[str] | None, store_ids: list[str]) -> pd.DataFrame:
-        """Share of each WMT item in its repl group's sales per DC (repl_group_id, location_id, item_id, share).
+    def item_sales_shares(self, item_ids: list[str] | None, dc_ids: list[str]) -> pd.DataFrame:
+        """Each WMT item's share of its repl group's actual store sales, per DC.
 
-        Used to split a repl group's store forecast over its WMT items for the DC projection. Groups with no
-        sales at a DC (or ``dc_forecast_split: equal``) are split equally over their WMT items."""
+        Returns one row per (repl group, DC, WMT item) with ``share`` (0-1) and ``share_basis``:
+
+        * ``dc_stores`` - units sold of the WMT item at the stores the DC serves, divided by units sold of
+          the whole repl group at those stores, over the last ``metrics.dc_split_lookback_days`` days. A WMT
+          item that sold nothing there gets 0.
+        * ``network``   - the group sold nothing at this DC's stores: the same share over all stores.
+        * ``equal``     - the group sold nothing anywhere (or ``dc_forecast_split: equal``): 1 / WMT items.
+        """
         members = self.group_members()
-        eq = pd.DataFrame([(grp, it, 1 / len(its)) for grp, its in members.items() for it in its],
-                          columns=["repl_group_id", "item_id", "share"])
-        if self.m.dc_forecast_split == "equal":
-            return eq
-        sales = self.source.fetch(TableName.SALES_HISTORY, {"item_id": item_ids, "location_id": store_ids},
-                                  date_from=self.as_of - timedelta(days=self.m.demand_lookback_days), date_to=self.as_of)
-        sales = sales[sales.item_id.isin(set(self.item_groups()))]
-        if sales.empty:
-            return eq
-        sales["location_id"] = sales.location_id.map(self._store_to_dc()).astype(object)
-        by = sales.groupby(["item_id", "location_id"]).units.sum().reset_index()
-        by["repl_group_id"] = self.to_group(by.item_id)
-        total = by.groupby(["repl_group_id", "location_id"]).units.transform("sum")
-        by = by[total > 0]
-        by["share"] = by.units / total[total > 0]
-        return by[["repl_group_id", "location_id", "item_id", "share"]]
+        if item_ids:
+            groups = set(self.to_group(pd.Series(list(item_ids), dtype=object)))
+            members = {k: v for k, v in members.items() if k in groups}
+        grid = pd.DataFrame([(grp, dc, it) for grp, its in members.items() for dc in dc_ids for it in its],
+                            columns=["repl_group_id", "location_id", "item_id"])
+        n_items = grid.repl_group_id.map(lambda grp: len(members[grp]))
+        grid["share"], grid["share_basis"] = 1 / n_items, "equal"
+        if self.m.dc_forecast_split == "equal" or grid.empty:
+            return grid
+        sales = self.source.fetch(TableName.SALES_HISTORY, {"item_id": [i for v in members.values() for i in v]},
+                                  date_from=self.as_of - timedelta(days=self.m.dc_split_lookback_days - 1),
+                                  date_to=self.as_of)
+        sales = sales.assign(location_id=sales.location_id.map(self._store_to_dc()).astype(object))
+        sales = sales[sales.location_id.notna()]
+        sales["repl_group_id"] = self.to_group(sales.item_id)
 
-    def _split_group_forecast(self, fc: pd.DataFrame, item_ids, store_ids) -> pd.DataFrame:
-        """DC forecast rows keyed by repl group -> one row per WMT item, by sales share (see :meth:`_item_shares`)."""
+        def shares(keys: list[str]) -> pd.Series:
+            units = sales.groupby([*keys, "item_id"]).units.sum()
+            total = units.groupby(level=keys).transform("sum")
+            return (units / total.where(total > 0)).dropna()
+
+        at_dc = shares(["repl_group_id", "location_id"])
+        network = shares(["repl_group_id"])
+        group_sold_at_dc = set(at_dc.index.droplevel("item_id"))
+        group_sold = set(network.index.get_level_values("repl_group_id"))
+        for i, r in grid.iterrows():
+            if (r.repl_group_id, r.location_id) in group_sold_at_dc:
+                grid.at[i, "share"] = float(at_dc.get((r.repl_group_id, r.location_id, r.item_id), 0.0))
+                grid.at[i, "share_basis"] = "dc_stores"
+            elif r.repl_group_id in group_sold:
+                grid.at[i, "share"] = float(network.get((r.repl_group_id, r.item_id), 0.0))
+                grid.at[i, "share_basis"] = "network"
+        return grid
+
+    def _split_group_forecast(self, fc: pd.DataFrame, item_ids, dc_ids) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """DC forecast rows keyed by repl group -> one row per WMT item: group forecast x the item's share of
+        the group's actual sales (see :meth:`item_sales_shares`). Returns (forecast, shares used)."""
         g, members = self.item_groups(), self.group_members()
+        shares = self.item_sales_shares(item_ids, dc_ids)
         is_group = (fc.item_id.isin(set(members)) & ~fc.item_id.isin(set(g))).to_numpy(dtype=bool)
         if not is_group.any():
-            return fc
+            return fc, shares
         grp = fc[is_group].rename(columns={"item_id": "repl_group_id"})
-        shares = self._item_shares(item_ids, store_ids)
-        if "location_id" in shares:
-            by_dc = grp.merge(shares, on=["repl_group_id", "location_id"], how="inner")
-            covered = grp.set_index(["repl_group_id", "location_id"]).index.isin(
-                shares.set_index(["repl_group_id", "location_id"]).index)
-            rest = grp[~covered]
-        else:
-            by_dc, rest = grp.iloc[0:0].assign(item_id=None, share=None), grp
-        equal = rest.merge(pd.DataFrame([(k, it, 1 / len(v)) for k, v in members.items() for it in v],
-                                        columns=["repl_group_id", "item_id", "share"]), on="repl_group_id")
-        split = pd.concat([by_dc, equal], ignore_index=True)
+        split = grp.merge(shares[["repl_group_id", "location_id", "item_id", "share"]],
+                          on=["repl_group_id", "location_id"], how="inner")
         split["forecast_units"] = split.forecast_units * split.share
-        return pd.concat([fc[~is_group], split[list(fc.columns)]], ignore_index=True)
+        return pd.concat([fc[~is_group], split[list(fc.columns)]], ignore_index=True), shares
 
     def _scope(self, level: Level, location_ids: list[str] | None) -> tuple[list[str], list[str]]:
         """Return (target locations at this grain, store locations needed for demand)."""
@@ -556,8 +572,8 @@ class SupplyChainViews:
                                date_to=self.as_of + timedelta(days=horizon))
         if level == Level.ITEM_DC:
             fc["location_id"] = fc.location_id.map(self._store_to_dc()).astype(object)
-            if self.grouped:  # DCs plan per WMT item: split each repl group's forecast over its items
-                fc = self._split_group_forecast(fc, item_ids, stores)
+            if self.grouped:  # DCs plan per WMT item: prorate each repl group's forecast by actual sales %
+                fc, shares = self._split_group_forecast(fc, item_ids, targets)
         else:
             fc = self._roll(fc, TableName.FORECAST)
         if level == Level.ITEM:
@@ -637,4 +653,9 @@ class SupplyChainViews:
         extra = [c for c in ("repl_group_id", "item_grain", "wmt_items_in_group") if c in inv.columns]
         if extra:
             out[extra] = inv[extra].to_numpy()
+        if level == Level.ITEM_DC and self.grouped:  # how each WMT item's share of the group demand was set
+            used = shares.rename(columns={"share": "demand_share", "share_basis": "demand_share_basis"})
+            out = out.merge(used[["item_id", "location_id", "demand_share", "demand_share_basis"]],
+                            on=["item_id", "location_id"], how="left")
+            out["demand_share"] = out.demand_share.round(3)
         return out.reset_index(drop=True)

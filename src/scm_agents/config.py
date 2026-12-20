@@ -101,8 +101,11 @@ class MetricsConfig(BaseModel):
     # repl_group: store inventory, sales, forecast and out-of-stock are judged per repl group x store,
     #             DC rows stay per WMT item (DC -> store planning). item: ignore the cross-reference.
     store_item_grain: Literal["repl_group", "item"] = "repl_group"
-    # how a repl group's store forecast is split over its WMT items for the DC projection
+    # DC run-out per WMT item: the repl group's forecast (summed over the stores a DC serves) is prorated to
+    # each WMT item by its share of the group's actual store sales over the last dc_split_lookback_days.
+    # A group with no sales at a DC's stores uses its network-wide shares; no sales anywhere -> equal split.
     dc_forecast_split: Literal["sales_share", "equal"] = "sales_share"
+    dc_split_lookback_days: int = 28
 
 
 class MCPConfig(BaseModel):
