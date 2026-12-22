@@ -5,7 +5,7 @@ from scm_agents.config import deep_merge, load_config
 def test_defaults_load():
     cfg = load_config(environ={})
     assert cfg.llm.provider == "openai"
-    assert set(cfg.enabled_agents()) == {"inventory", "safety_stock", "forecast"}
+    assert set(cfg.enabled_agents()) == {"inventory", "safety_stock", "forecast", "sourcing"}
     assert cfg.agents["inventory"].rules[0].name == "negative_on_hand"
 
 

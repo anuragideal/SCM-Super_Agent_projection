@@ -12,6 +12,7 @@ Think of the system as a small team of specialists with a manager:
 * **The Inventory agent** looks at stock on hand and stock on the way.
 * **The Safety Stock agent** checks whether the safety buffers are set correctly.
 * **The Forecast agent** checks whether the forecast matches what customers actually bought.
+* **The Sourcing agent** checks whether items can be ordered at all (validity and sourcing), and finds out-of-stocks caused by short drops. See section 14.
 
 Every specialist follows the same five steps:
 
@@ -52,7 +53,7 @@ Item, store and DC ids are plain numbers stored as text (for example item `1003`
 
 A number only counts as an id when it follows a word like item, sku, product, store, shop, DC, warehouse, department or dept. "Top 10 items" doesn't make 10 an item. These patterns are in the `orchestrator` section of `config/default.yaml`, so they can be changed without touching code.
 
-Which specialists answer depends on keywords: "stock level", "on hand", "out of stock" or "shipment" go to the Inventory agent, "safety stock" or "service level" to the Safety Stock agent, and "forecast", "bias" or "demand" to the Forecast agent. When no keyword matches, all three answer.
+Which specialists answer depends on keywords: "stock level", "on hand", "out of stock" or "shipment" go to the Inventory agent, "safety stock" or "service level" to the Safety Stock agent, and "forecast", "bias" or "demand" to the Forecast agent. "Validity", "sourcing" or "intermittent" go to the Sourcing agent, which also joins questions about "out of stock". When no keyword matches, all of them answer.
 
 Then two checks happen before any analysis:
 
@@ -296,7 +297,7 @@ The USA outline is bundled with the tool (US Census Bureau boundaries, via the u
 
 1. Builds the test data once (when using synthetic data).
 2. Starts the data server (MCP) and waits until it answers.
-3. Starts the Inventory, Safety Stock and Forecast agents, each in its own process, and waits until each one answers.
+3. Starts the Inventory, Safety Stock, Forecast and Sourcing agents, each in its own process, and waits until each one answers.
 4. Starts the super agent, which sends questions to the right agents.
 5. Starts the web page (http://127.0.0.1:8080) and opens it in your browser.
 6. Every 5 seconds it checks that each service still answers.
@@ -408,3 +409,62 @@ Both are optional. Leave a file out (or, with BigQuery, leave the table out of `
 *Worked example.* Item 1001 at store 1 has 4 units, sells 3 a day and has a 4-day lead time, so committed supply runs out on day 2 (critical without a plan). The plan has order PO-1 for 40 units arriving day 1, so the second walk never runs out: the alert drops to medium and says "make sure PO-1 is released". If PO-1 arrived on day 8 instead, the second walk still runs out on day 2, the alert stays critical and says the plan doesn't cover it. If the plan's projection showed 24 units on day 2, the mismatch rule also fires: the plan thinks there are about 30 units on hand when there are 4.
 
 **Synthetic data.** The generator builds a simple plan for every item-location (an order lands whenever the next day would end below safety stock, refilling to safety stock + 7 days of demand) and its daily projection. It also injects two plan problems: `plan_gap` (the plan has no order until after lead time + 2 days) and `plan_projection_mismatch` (the plan was built on 10 days of stock while the real on hand covers 1.5 days). Their rates are in `anomaly_rates`.
+
+---
+
+## 14. Validity and sourcing drops
+
+**The problem.** Some items lose their validity and get it back 2 to 3 days later. While the item is not valid, no order can be placed. The orders missed on those days would have arrived one lead time later, so the shelf runs empty after the status already looks fine again. Sourcing can switch off and on in the same way.
+
+### The files
+
+| Table (file) | One row is... | Columns |
+|---|---|---|
+| `validity_items` (the start file) | one item to watch; the list rarely changes | item_id |
+| `item_validity` | the status of one item on one day | date, item_id, is_valid; optional location_id, sourcing_active, source_id |
+
+Both are optional. Without `item_validity`, the Sourcing agent says that validity was not checked and everything else works as before. Without the start file, every item is watched. An item that is not on the list is still answered when you ask for it by number.
+
+* **An item can be ordered** on a day when it is valid **and** its sourcing is active. If there is no `sourcing_active` column, validity alone decides.
+* **Location.** A location's own status comes first. If it has none, the status without a location is used. If there is none of those either, a store uses the status at its DC. In that last case the store is only at risk when the DC's own stock can't cover it, because the DC can still ship what it has.
+* **Several sources.** With one row per vendor and day, one vendor that works is enough.
+* **Days without a row** keep the last known status, so a file that only lists changes works too. If your daily file simply leaves out items that are not valid, set `metrics.validity_missing_day: lost`.
+* **Repl groups** (section 12). A store row can be ordered while at least one WMT item of the group can. A DC row is per WMT item and names the group's other items that can still be ordered.
+
+### The status
+
+A **drop** is a run of days on which the item can't be ordered. The last **60 days** are checked.
+
+| Status | Meaning |
+|---|---|
+| Active | Can be ordered today, no recent drop |
+| Lost | Can't be ordered today |
+| Regained | Can be ordered today and came back within the last 14 days |
+| Intermittent (in addition) | 2 or more drops in the 60 days |
+
+Validity and sourcing each get their own status, and `supply_status` combines them.
+
+### When can new stock arrive?
+
+* A drop of up to **3 days** is expected to come back after the item's usual drop length (the middle value of its earlier drops, or 3 days if it has none).
+* A longer drop is not assumed to come back.
+* **Recovery day** = the day it can be ordered again + the lead time. Stock has to last until then.
+
+### The rules
+
+| Rule | Flags when... | Severity |
+|---|---|---|
+| Stockout after validity drop | Out of stock now, sells at least 0.5 a day, and the item is lost now or came back no longer ago than its lead time + 2 days | Critical |
+| Validity drop stockout risk | In stock now, but it runs out on or before the recovery day | Critical within the lead time, otherwise High. One step lower at a DC when another item of the repl group can be ordered |
+| Intermittent sourcing | 2 or more drops in 60 days | Medium |
+| Sourcing lost | Can't be ordered today, and neither stockout rule applies | Low for a short drop, Medium for a longer one |
+
+The first rule also says whether the drop **caused** the out-of-stock. If the drop started at least one lead time ago, the missing deliveries explain it. If it is more recent, the shelf was probably running empty for another reason and the drop only delays the refill.
+
+**Planned orders** (section 13) that should be placed while the item is lost are not counted, in this agent and in the Inventory agent, so a plan that can't be carried out no longer makes an alert look covered. Orders with status `released` still count. `metrics.validity_blocks_plan_orders: false` turns this off.
+
+**Did earlier drops really cause out-of-stocks?** If `inventory_snapshot` keeps past days, the intermittent alert says how many of the drops were followed by an empty shelf.
+
+*Worked example.* Item 2 at store 1 has 13 units, sells 3 a day and has a 4-day lead time. It lost validity yesterday, so today is day 2 of the drop. A usual drop lasts 3 days, so it can be ordered again on day 2 from now and new stock lands on day 6. The 13 units run out on day 5, so it is flagged. With 100 units it would only be listed as lost, with low severity.
+
+All the day counts are in the `metrics` section of `config/default.yaml` (names starting with `validity_`). With BigQuery, add both tables under `data_source.bigquery.tables` and list the optional columns, for example `optional_columns: {item_validity: [location_id, sourcing_active]}`.

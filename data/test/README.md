@@ -13,8 +13,8 @@ Run `python main.py` from the repo root so the relative path resolves.
 
 ## Files
 
-You need the first 7 files below; the two replenishment plan files are optional. Save them as **CSV** (Excel: File > Save As > CSV UTF-8). Excel `.xlsx` files are not read.
-Each file here holds one example row so you can see the format. Replace the files with your own data.
+You need the first 7 files below; the replenishment plan and validity files are optional. Save them as **CSV** (Excel: File > Save As > CSV UTF-8). Excel `.xlsx` files are not read.
+Each file here holds an example row or two so you can see the format. Replace the files with your own data.
 
 | File | Columns (exact names) |
 |---|---|
@@ -27,6 +27,20 @@ Each file here holds one example row so you can see the format. Replace the file
 | `safety_stock.csv` | item_id, location_id, **date** (optional), service_level (0-1), safety_stock_units, lead_time_days, lead_time_std_days |
 | `repl_plan_order.csv` (optional file) | plan_order_id, item_id, location_id, order_date, arrival_date, qty; **source_id**, **status** (optional) |
 | `repl_plan_projection.csv` (optional file) | date, item_id, location_id, projected_on_hand; **planned_receipts**, **planned_demand** (optional) |
+| `validity_items.csv` (optional file) | item_id |
+| `item_validity.csv` (optional file) | date, item_id, is_valid; **location_id**, **sourcing_active**, **source_id** (optional) |
+
+## Item validity and sourcing (optional files)
+
+- `validity_items.csv` is the start file: the items to watch, one per row. It rarely changes. Without it,
+  every item is watched.
+- `item_validity.csv` is the daily status: one row per item, location and day. `is_valid` and
+  `sourcing_active` take Y/N, 1/0, true/false, valid/invalid or active/inactive. Give about 60 days of
+  history so earlier drops are seen.
+- `location_id` is the DC or store. Leave it blank (or leave the column out) when the status is the same everywhere.
+- A row for every day works, and so does a row only on the days the status changes. If your daily file leaves
+  an item out when it is not valid, set `metrics.validity_missing_day: lost`.
+- See section 14 of `docs/how-it-works.md`.
 
 ## Replenishment plan (optional files)
 

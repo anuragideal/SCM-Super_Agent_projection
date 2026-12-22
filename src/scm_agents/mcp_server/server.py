@@ -78,6 +78,18 @@ def build_mcp_server(config: AppConfig, source: DataSource | None = None) -> Fas
         return _envelope(views, df, level=level)
 
     @mcp.tool()
+    def get_item_validity(
+        level: str = "item_store",
+        item_ids: list[str] | None = None,
+        location_ids: list[str] | None = None,
+        horizon_days: int | None = None,
+    ) -> dict[str, Any]:
+        """Item validity and sourcing status (active, lost, regained, intermittent), recent drops, and whether
+        stock lasts until new supply can land. Without item_ids: the items of the validity start file."""
+        df = views.validity.position(Level(level), item_ids, location_ids, horizon_days)
+        return _envelope(views, df, level=level, validity_loaded=views.validity.loaded)
+
+    @mcp.tool()
     def get_locations(location_type: str | None = None) -> dict[str, Any]:
         """Store / DC master data with the DC that serves each store."""
         df = views.locations()

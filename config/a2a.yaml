@@ -7,3 +7,4 @@ agents:
   inventory: {mode: a2a, url: "http://127.0.0.1:9101"}
   safety_stock: {mode: a2a, url: "http://127.0.0.1:9102"}
   forecast: {mode: a2a, url: "http://127.0.0.1:9103"}
+  sourcing: {mode: a2a, url: "http://127.0.0.1:9104"}

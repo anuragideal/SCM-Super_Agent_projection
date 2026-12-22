@@ -11,14 +11,14 @@ async def test_keyword_routing_and_levels(config, source):
         sa = rt.super_agent
         out = await sa.ask("Which stores are out of stock or below safety stock for item 1003?", reason_with_llm=False)
         assert out["routing"] == "keyword"
-        assert {t["agent"] for t in out["plan"]} == {"inventory", "safety_stock"}
+        assert {t["agent"] for t in out["plan"]} == {"inventory", "safety_stock", "sourcing"}
         assert out["plan"][0]["item_ids"] == ["1003"] and out["plan"][0]["level"] == "item_store"
 
         out = await sa.ask("forecast accuracy at the DC level", reason_with_llm=False)
         assert [t["agent"] for t in out["plan"]] == ["forecast"] and out["plan"][0]["level"] == "item_dc"
 
         out = await sa.ask("anything I should worry about?", reason_with_llm=False)
-        assert len(out["plan"]) == 3  # no keyword -> every agent
+        assert len(out["plan"]) == 4  # no keyword -> every agent
 
         out = await sa.ask("check item 1001", reason_with_llm=False, params={"agents": ["forecast"]})
         assert out["routing"] == "explicit" and [t["agent"] for t in out["plan"]] == ["forecast"]

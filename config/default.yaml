@@ -63,6 +63,10 @@ data_source:
       dc_stockout: 0.5          # share of DCs that run out of a couple of busy items
       plan_gap: 0.01            # runs out and the replenishment plan has no order in time
       plan_projection_mismatch: 0.01   # plan built on stale (too high) stock
+      validity_drop_stockout: 0.008    # validity lost for 2-3 days, back now, shelf empty
+      validity_drop_risk: 0.008        # validity lost now, stock won't last until it is back
+      intermittent_sourcing: 0.008     # validity keeps dropping for 2-3 days
+      sourcing_lost: 0.004             # sourcing gone for longer than a short drop
   bigquery:
     project: ${GCP_PROJECT:-my-gcp-project}
     dataset: ${BQ_DATASET:-supply_chain}
@@ -79,6 +83,9 @@ data_source:
       # Optional replenishment plan tables; leave out to skip the plan checks
       # repl_plan_order: fct_repl_plan_order
       # repl_plan_projection: fct_repl_plan_projection
+      # Optional item validity tables; leave out to skip the validity checks
+      # validity_items: dim_validity_items      # start file: the items to watch
+      # item_validity: fct_item_validity_daily  # status per item (and location) per day
     columns: {}                 # optional per-table column renames, e.g. {inventory_snapshot: {qty_on_hand: on_hand}}
     optional_columns: {}        # e.g. {safety_stock: [date], items: [department, chamber, repl_group_id, vendor_id]} for optional columns your tables have
 
@@ -95,6 +102,16 @@ metrics:
   store_item_grain: repl_group        # repl_group: stores judged per repl group (out of stock = group stock); item: ignore it
   dc_forecast_split: sales_share      # DC run-out per WMT item: group forecast x item's % of actual store sales | equal
   dc_split_lookback_days: 28          # days of actual store sales used for each WMT item's sales %
+  # Item validity / sourcing drops (needs the optional item_validity table)
+  validity_lookback_days: 60          # how far back drops are looked for
+  validity_carry_days: 31             # a status older than the lookback still counts for N more days
+  validity_missing_day: carry         # item absent from a day's file: carry = keep its last status | lost = not valid
+  validity_short_drop_days: 3         # a drop this short is expected to come back by itself
+  validity_assumed_drop_days: 3       # usual drop length for an item without earlier drops
+  validity_intermittent_drops: 2      # this many drops in the lookback = intermittent
+  validity_regained_days: 14          # shown as "regained" this long after coming back, then "active"
+  validity_default_lead_time_days: 3  # used when an item-location has no lead time
+  validity_blocks_plan_orders: true   # planned orders due while the item can't be ordered are not counted
 
 # --- MCP server that exposes data tools to agents ---------------------------------
 mcp:
@@ -194,6 +211,29 @@ agents:
         severity: high
         params: {min_ratio: 2.0, min_recent_units: 10}
 
+  # Validity / sourcing drops. Needs the item_validity table; without it the agent says so and skips.
+  sourcing:
+    enabled: true
+    class_path: scm_agents.agents.sourcing:SourcingAgent
+    mode: local
+    url: http://127.0.0.1:9104
+    port: 9104
+    params:
+      default_level: item_store
+      projection_horizon_days: 14
+    rules:
+      - name: stockout_after_validity_drop
+        severity: critical
+        params: {min_daily_demand: 0.5, review_buffer_days: 2}
+      - name: validity_drop_stockout_risk
+        severity: high         # escalates to critical when the stockout comes within the lead time
+        params: {min_units_short: 1, review_buffer_days: 2}
+      - name: intermittent_sourcing
+        severity: medium
+      - name: sourcing_lost
+        severity: medium       # low while the drop is still short enough to come back by itself
+        params: {short_drop_severity: low}
+
 # --- Super agent (orchestrator) -----------------------------------------------------
 orchestrator:
   routing: llm                  # llm | keyword | all
@@ -215,6 +255,7 @@ orchestrator:
     inventory: [inventory, stock level, stock position, how much stock, how many units, units available, available stock, on hand, on-hand, onhand, in transit, in-transit, shipment, stockout, out of stock, overstock, phantom, imbalance]
     safety_stock: [safety stock, safety-stock, service level, buffer, reorder]
     forecast: [forecast, demand, bias, accuracy, spike, mape, wape]
+    sourcing: [validity, valid, sourcing, regained, intermittent, orderable, out of stock, stockout]
 
 # --- main.py launcher: runs every service as its own process and restarts it if it stops ----
 supervisor:
@@ -242,3 +283,4 @@ web:                                  # browser UI + chatbot (started by main.py
     - Is safety stock too low anywhere?
     - Which items are over-forecast and overstocked at DC 902?
     - Where is the forecast biased?
+    - Which items lost validity or have intermittent sourcing?

@@ -28,11 +28,14 @@ class TableName(str, Enum):
     SAFETY_STOCK = "safety_stock"
     REPL_PLAN_ORDER = "repl_plan_order"
     REPL_PLAN_PROJECTION = "repl_plan_projection"
+    VALIDITY_ITEMS = "validity_items"
+    ITEM_VALIDITY = "item_validity"
 
 
-#: Tables a source may leave out. Without them the replenishment plan checks are skipped and
+#: Tables a source may leave out. Without them the replenishment plan / validity checks are skipped and
 #: everything else works as before.
-OPTIONAL_TABLES: frozenset[TableName] = frozenset({TableName.REPL_PLAN_ORDER, TableName.REPL_PLAN_PROJECTION})
+OPTIONAL_TABLES: frozenset[TableName] = frozenset({TableName.REPL_PLAN_ORDER, TableName.REPL_PLAN_PROJECTION,
+                                                   TableName.VALIDITY_ITEMS, TableName.ITEM_VALIDITY})
 
 
 #: Logical schema every source must return (column -> description).
@@ -100,6 +103,14 @@ SCHEMA: dict[TableName, dict[str, str]] = {
         "location_id": "Store or DC",
         "projected_on_hand": "End-of-day stock the replenishment plan projects for that day",
     },
+    TableName.VALIDITY_ITEMS: {
+        "item_id": "Item to watch for validity drops (WMT item or repl group). Start file, mostly static",
+    },
+    TableName.ITEM_VALIDITY: {
+        "date": "Day of this status",
+        "item_id": "SKU (WMT item; store rows may also use the repl group)",
+        "is_valid": "Is the item valid (may be ordered) that day: Y/N, 1/0, true/false, valid/invalid ...",
+    },
 }
 
 #: Date column used for range filtering, per table.
@@ -111,6 +122,7 @@ DATE_COLUMNS: dict[TableName, str] = {
     TableName.SAFETY_STOCK: "date",  # only when safety stock is time-phased (see OPTIONAL_COLUMNS)
     TableName.REPL_PLAN_ORDER: "arrival_date",
     TableName.REPL_PLAN_PROJECTION: "date",
+    TableName.ITEM_VALIDITY: "date",
 }
 
 #: Columns a table may have. safety_stock.date makes safety stock time-phased: one row per
@@ -136,6 +148,11 @@ OPTIONAL_COLUMNS: dict[TableName, dict[str, str]] = {
     TableName.REPL_PLAN_PROJECTION: {
         "planned_receipts": "Units the plan expects to receive that day (shown only)",
         "planned_demand": "Demand the plan used for that day (shown only)",
+    },
+    TableName.ITEM_VALIDITY: {
+        "location_id": "Store or DC the status applies to. Absent or blank = every location",
+        "sourcing_active": "Is the sourcing active that day (same values as is_valid). Absent = validity alone decides",
+        "source_id": "Vendor or DC of this row. Several rows per day: one working source is enough",
     },
     TableName.LOCATIONS: {
         "location_name": "Display name of the store or DC",
@@ -196,6 +213,22 @@ def parse_dates(values: pd.Series, where: str = "date") -> pd.Series:
     return out
 
 
+#: Words accepted in a yes/no status column (case and surrounding spaces don't matter).
+_YES = {"1", "1.0", "y", "yes", "true", "t", "valid", "active", "a"}
+_NO = {"0", "0.0", "n", "no", "false", "f", "invalid", "inactive", "lost", "i"}
+
+
+def parse_flags(values: pd.Series, where: str = "flag") -> pd.Series:
+    """Read a yes/no column as 1.0 / 0.0 (blank stays empty). Anything else raises an error naming the value."""
+    text = values.astype("string").str.strip().str.lower().replace("", pd.NA)
+    out = text.map({**{w: 1.0 for w in _YES}, **{w: 0.0 for w in _NO}}).astype(float)
+    bad = values[text.notna() & out.isna()]
+    if not bad.empty:
+        raise ValueError(f"{where}: can't read {bad.iloc[0]!r} as yes or no. Use Y/N, 1/0, true/false, "
+                         "valid/invalid or active/inactive.")
+    return out
+
+
 class DataSource(ABC):
     """Base class for every data backend."""
 
@@ -252,6 +285,10 @@ class DataSource(ABC):
         for col in ("snapshot_date", "date", "ship_date", "expected_arrival_date", "order_date", "arrival_date"):
             if col in df.columns:
                 df[col] = parse_dates(df[col], f"{table.value}.{col}")
+        if table == TableName.ITEM_VALIDITY:
+            for col in ("is_valid", "sourcing_active"):
+                if col in df.columns:
+                    df[col] = parse_flags(df[col], f"{table.value}.{col}")
         for col in ID_COLUMNS:
             if col in df.columns:
                 df[col] = df[col].astype("string").astype(object).where(df[col].notna(), None)

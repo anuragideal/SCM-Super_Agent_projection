@@ -2,7 +2,7 @@
 
 A plug-and-play, multi-agent system for supply chain monitoring.
 
-* **Specialist agents** (Inventory, Safety Stock, Forecast) each pull records at **item**, **item × store** or **item × DC** level, detect anomalies with configurable rules, and use an LLM to explain the likely root cause and recommend an action.
+* **Specialist agents** (Inventory, Safety Stock, Forecast, Sourcing) each pull records at **item**, **item × store** or **item × DC** level, detect anomalies with configurable rules, and use an LLM to explain the likely root cause and recommend an action.
 * Agents read data **only through an MCP server** (tools such as `get_inventory_position`), so the data backend can change from synthetic CSVs to **BigQuery** without touching agent code.
 * Agents talk to each other, and the **super agent** talks to them, over **A2A** (agent-to-agent protocol). Each agent can run in-process or as its own A2A service.
 * Everything (LLM provider and model, thresholds, rules, data source, transports, which agents exist) is set in **YAML / environment variables**.
@@ -48,7 +48,7 @@ In short: LangChain gives us provider-agnostic models and structured output; Lan
 
 ```bash
 pip install -r requirements.txt   # exact tested versions (or: pip install -e ".[dev,bigquery]")
-python main.py                 # MCP server + 3 agents + super agent + web UI; opens http://127.0.0.1:8080
+python main.py                 # MCP server + 4 agents + super agent + web UI; opens http://127.0.0.1:8080
 python main.py --no-llm        # same, rule-based explanations (no API key)
 python main.py -i              # also a question prompt in the terminal
 python main.py --no-browser    # don't open the browser automatically
@@ -89,14 +89,14 @@ scm-agents ask "Which items are over-forecast and overstocked at DC 902?"
 
 scm-agents leadership-report                  # leadership dashboard -> reports/leadership.html
 
-pytest                                        # 48 tests, no network or API key needed
+pytest                                        # no network or API key needed
 ```
 
 ### Run every agent as its own A2A service
 
 ```bash
 scm-agents serve-mcp                                             # MCP data server on :8100 (HTTP)
-scm-agents serve-all  --config config/a2a.yaml                   # agents on :9101-9103, super agent on :9100
+scm-agents serve-all  --config config/a2a.yaml                   # agents on :9101-9104, super agent on :9100
 scm-agents ask "Stockouts at DC 902 stores?" --config config/a2a.yaml   # client calls agents over A2A
 curl http://127.0.0.1:9101/.well-known/agent-card.json           # A2A agent card
 ```
@@ -118,10 +118,11 @@ Or run one agent per process/container: `scm-agents serve-agent inventory --conf
 | Inventory | negative on-hand, stockout with stock in transit, stockout with nothing inbound, **projected stockout** (day-by-day: stock + arriving shipments - forecast), overdue in-transit, overstock (days of supply), phantom inventory (stock but no sales), DC heavy while its stores are below safety stock, plus a zero-code threshold rule |
 | Safety stock | inventory position below safety stock, safety stock too low / too high vs. `z·√(LT·σd² + d²·σLT²)` |
 | Forecast | forecast bias, high WAPE, demand spike vs. baseline |
+| Sourcing | validity / sourcing active, lost, regained or intermittent; out of stock after a short validity drop; stock that won't last until a lost item can be ordered and delivered again. Needs the optional `item_validity` table ([section 14](docs/how-it-works.md)) |
 
 **Every rule and number is explained in plain English in [docs/how-it-works.md](docs/how-it-works.md)**, including a worked projected-stockout example and the definitions behind the leadership dashboard.
 
-When the Inventory agent finds, for example, a stockout, it **consults the Safety Stock and Forecast agents** (over A2A when they are remote) for the same item-locations and gives their findings to the LLM, so the explanation can separate planning causes (low safety stock, under-forecast) from execution causes (late shipment, receiving error).
+When the Inventory agent finds, for example, a stockout, it **consults the Safety Stock, Forecast and Sourcing agents** (over A2A when they are remote) for the same item-locations and gives their findings to the LLM, so the explanation can separate planning causes (low safety stock, under-forecast) from execution causes (late shipment, receiving error).
 
 ## Configuration
 
@@ -215,13 +216,13 @@ src/scm_agents/
   data/                      DataSource, synthetic generator, BigQuery source, SupplyChainViews
   mcp_server/                FastMCP server (tools) and MCPToolGateway (inprocess/stdio/http)
   a2a_layer/                 A2A server wrapper + RemoteA2AAgent client
-  agents/                    inventory, safety_stock, forecast (+ their rules)
+  agents/                    inventory, safety_stock, forecast, sourcing (+ their rules)
   orchestrator/              SuperAgent (plan, dispatch, synthesize)
   reporting/                 leadership snapshot (KPIs, DC scorecard, outlook, top actions) + HTML dashboard
   web/                       browser UI: chat API (to the super agent over A2A), dashboard, status page
   supervisor.py              starts every service, health checks, auto-restart with backoff
   cli.py                     scm-agents command
-tests/                       48 tests: data, rules, recall vs injected problems, MCP, A2A, orchestrator, plug-ins, supervisor, web UI
+tests/                       data, rules, recall vs injected problems, MCP, A2A, orchestrator, plug-ins, supervisor, web UI
 ```
 
 ## Synthetic data

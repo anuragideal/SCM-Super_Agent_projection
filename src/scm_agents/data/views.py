@@ -28,6 +28,7 @@ import pandas as pd
 from scm_agents.config import MetricsConfig
 from scm_agents.core.models import Level
 from scm_agents.data.base import DataSource, TableName
+from scm_agents.data.validity import ValidityTracker
 
 
 def _lst(values: Iterable[str] | None) -> list[str] | None:
@@ -80,6 +81,7 @@ class SupplyChainViews:
         self.m = metrics or MetricsConfig()
         self._locations: pd.DataFrame | None = None
         self._groups: dict[str, str] | None = None
+        self.validity = ValidityTracker(self)
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -697,6 +699,23 @@ class SupplyChainViews:
             df = df[df.location_id.isin(targets)].copy()
         return df
 
+    def _blocked_orders(self, orders: pd.DataFrame, out: pd.DataFrame, level: Level, item_ids) -> np.ndarray:
+        """Planned orders that can't be placed because the item-location has lost its validity or sourcing:
+        order date from the start of the current drop until the day it is expected back (no end when it isn't
+        expected back). Orders already ``released`` went out before and still count. A store judged by its
+        DC's status keeps its orders, because those ship from the DC's own stock."""
+        st = self.validity.status(level, out, item_ids)
+        st = st[(st.supply_status == "lost") & (st.validity_from != "dc")]
+        rows = orders[["item_id", "location_id", "order_date"]].merge(
+            st[["item_id", "location_id", "days_since_drop_start", "expected_regain_day"]],
+            on=["item_id", "location_id"], how="left")
+        day = (rows.order_date - pd.Timestamp(self.as_of)).dt.days
+        blocked = (rows.days_since_drop_start.notna() & (day >= -rows.days_since_drop_start)
+                   & (day < rows.expected_regain_day.fillna(np.inf))).to_numpy(dtype=bool)
+        if "status" in orders.columns:
+            blocked = blocked & (orders.status.astype("string").str.lower().fillna("") != "released").to_numpy(dtype=bool)
+        return blocked
+
     def _with_plan(self, out: pd.DataFrame, level: Level, idx: pd.MultiIndex, item_ids, targets,
                    stock: np.ndarray, rec: np.ndarray, dem: np.ndarray, ss: np.ndarray, horizon: int) -> pd.DataFrame:
         """Add what the replenishment plan says to the projection.
@@ -721,6 +740,14 @@ class SupplyChainViews:
             if "status" in orders.columns:
                 orders = orders[orders.status.astype("string").str.lower().fillna("") != "cancelled"]
             orders = orders[orders.qty > 0].copy()
+        out["blocked_plan_orders"], out["blocked_plan_qty"] = 0, 0.0
+        if not orders.empty and level != Level.ITEM and self.m.validity_blocks_plan_orders and self.validity.loaded:
+            blocked = self._blocked_orders(orders, out, level, item_ids)
+            if blocked.any():
+                hit = orders[blocked].groupby(key_cols).qty.agg(["count", "sum"]).reindex(idx).fillna(0)
+                out["blocked_plan_orders"] = hit["count"].to_numpy(dtype=int)
+                out["blocked_plan_qty"] = hit["sum"].to_numpy(dtype=float)
+                orders = orders[~blocked]
         out["plan_orders_loaded"] = has_orders
         if has_orders and not orders.empty:
             arr = (orders.arrival_date - as_of).dt.days

@@ -14,8 +14,8 @@ def _sup(tmp_path, **sup):
 async def test_plan_wires_every_service_over_http_and_a2a(tmp_path):
     sup = _sup(tmp_path)
     names = [s.name for s in sup.services]
-    assert names == ["mcp", "inventory", "safety_stock", "forecast", "super_agent", "web"]
-    assert [s.stage for s in sup.services] == [0, 1, 1, 1, 2, 3]
+    assert names == ["mcp", "inventory", "safety_stock", "forecast", "sourcing", "super_agent", "web"]
+    assert [s.stage for s in sup.services] == [0, 1, 1, 1, 1, 2, 3]
     for s in sup.services:
         assert s.args[s.args.index("--config") + 1] == "x.yaml"
         assert "mcp.transport=http" in s.args

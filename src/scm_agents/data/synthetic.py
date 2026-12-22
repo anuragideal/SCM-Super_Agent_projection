@@ -81,8 +81,11 @@ class SyntheticDataGenerator:
         }
         self._plan_block: dict[tuple[str, str], int] = {}
         self._plan_stale: dict[tuple[str, str], float] = {}
+        self._off: dict[tuple[str, str], list[tuple[str, int, int]]] = {}  # (signal, first day ago, last day ago)
         self._plant_anomalies(tables, rates)
         tables["repl_plan_order"], tables["repl_plan_projection"] = self._replenishment_plan(tables)
+        tables["validity_items"] = items[["item_id"]].copy()
+        tables["item_validity"] = self._item_validity(items, locations)
         return tables
 
     def planted_anomalies(self) -> pd.DataFrame:
@@ -410,6 +413,51 @@ class SyntheticDataGenerator:
             self._record("plan_projection_mismatch", item, loc,
                          "plan built on ~10 days of stock, real on hand covers ~1.5 days")
 
+        # validity / sourcing drops (the daily status table itself is built afterwards, in _item_validity)
+        def set_stock(item, loc, units):
+            snap.loc[snap_mask(item, loc), "on_hand"] = int(units)
+            snap.loc[snap_mask(item, loc), ["allocated", "on_order"]] = 0
+            drop_transit(item, loc)
+
+        for item, loc in take("validity_drop_stockout"):
+            set_stock(item, loc, 0)
+            self._off[(item, loc)] = [("is_valid", 5, 3)]
+            self._record("stockout_after_validity_drop", item, loc, "not valid for 3 days, back 2 days ago, shelf empty")
+        for item, loc in take("validity_drop_risk"):
+            set_stock(item, loc, max(2, rate_of[(item, loc)] * 1.5))
+            self._off[(item, loc)] = [("is_valid", 1, 0)]
+            self._record("validity_drop_stockout_risk", item, loc, "not valid since yesterday, ~1.5 days of stock")
+        for item, loc in take("intermittent_sourcing"):
+            set_stock(item, loc, rate_of[(item, loc)] * 25)
+            self._off[(item, loc)] = [("is_valid", 40, 38), ("sourcing_active", 24, 22), ("is_valid", 9, 8)]
+            self._record("intermittent_sourcing", item, loc, "three drops of 2-3 days, enough stock today")
+        for item, loc in take("sourcing_lost"):
+            set_stock(item, loc, rate_of[(item, loc)] * 40)
+            self._off[(item, loc)] = [("sourcing_active", 11, 0)]
+            self._record("sourcing_lost", item, loc, "sourcing inactive for 12 days, ~40 days of stock")
+        if cfg_rates.get("validity_drop_risk", 0) > 0:  # and two items that can't be ordered into the last DC
+            taken = {(r["item_id"], r["location_id"]) for r in self.planted}
+            busiest = rates[rates.parent_dc_id == dc_ids[-1]].groupby("item_id").rate.sum().sort_values(ascending=False)
+            for item in [i for i in busiest.index if (i, dc_ids[-1]) not in taken][:2]:
+                set_stock(item, dc_ids[-1], busiest[item] * 3)
+                self._off[(item, dc_ids[-1])] = [("is_valid", 1, 0)]
+                self._record("validity_drop_stockout_risk", item, dc_ids[-1], "not valid at the DC, ~3 days of stock")
+
+    # ------------------------------------------------------------------ item validity
+    def _item_validity(self, items: pd.DataFrame, locations: pd.DataFrame, days: int = 60) -> pd.DataFrame:
+        """Daily status per item and location: Y everywhere except on the days in ``self._off``."""
+        dates = pd.date_range(end=pd.Timestamp(self.as_of), periods=days, freq="D")
+        df = pd.MultiIndex.from_product([items.item_id, locations.location_id, dates],
+                                        names=["item_id", "location_id", "date"]).to_frame(index=False)
+        df["is_valid"], df["sourcing_active"] = "Y", "Y"
+        start = {k: n * days for n, k in enumerate(
+            pd.MultiIndex.from_product([items.item_id, locations.location_id]))}
+        for key, spells in self._off.items():
+            for signal, first, last in spells:
+                a = start[key] + days - 1
+                df.loc[a - first:a - last, signal] = "N"
+        return df[["date", "item_id", "location_id", "is_valid", "sourcing_active"]]
+
     # ------------------------------------------------------------------ replenishment plan
     def _replenishment_plan(self, t: dict[str, pd.DataFrame]) -> tuple[pd.DataFrame, pd.DataFrame]:
         """A simple replenishment plan per item-location: walk forecast demand forward from today's stock and
@@ -491,7 +539,7 @@ class SyntheticDataGenerator:
 
 SETTINGS_FILE = "_generator_settings.json"
 #: Bump when the generator adds or changes columns, so existing synthetic folders are rebuilt.
-DATA_VERSION = 4  # 3: items.department; 4: replenishment plan orders + plan projection
+DATA_VERSION = 5  # 3: items.department; 4: replenishment plan orders + plan projection; 5: item validity
 
 
 def generator_settings(cfg: SyntheticConfig) -> str:

@@ -144,7 +144,7 @@ class DcStoreImbalanceRule(AnomalyRule):
                 "Release an allocation to the stores below safety stock and review store min/max parameters.")
 
 
-_PLAN_COLUMNS = ("plan_orders_loaded", "plan_order_qty_horizon", "next_plan_order_id", "next_plan_order_date",
+_PLAN_COLUMNS = ("plan_orders_loaded", "blocked_plan_orders", "blocked_plan_qty", "plan_order_qty_horizon", "next_plan_order_id", "next_plan_order_date",
                  "next_plan_order_arrival_day", "next_plan_order_qty", "with_plan_stockout_day",
                  "with_plan_stockout_date", "with_plan_units_short", "plan_covers_stockout", "plan_projection_loaded",
                  "plan_projection_stockout_day", "plan_projection_stockout_date", "plan_projection_min_on_hand",
@@ -217,6 +217,9 @@ class ProjectedStockoutRule(AnomalyRule):
         elif _flag(row, "plan_orders_loaded") and pd.notna(row.get("with_plan_stockout_day")):
             text += (f" The replenishment plan does not cover it: even with planned orders it runs out on day "
                      f"{int(row.with_plan_stockout_day)} ({row.get('with_plan_stockout_date')}); {_plan_order_text(row)}.")
+        if (row.get("blocked_plan_orders") or 0) > 0:
+            text += (f" {int(row.blocked_plan_orders)} planned order(s) for {row.blocked_plan_qty:.0f} units are not "
+                     "counted: the item has lost its validity or sourcing, so they can't be placed.")
         return text
 
     def fallback_reason(self, row):
@@ -328,18 +331,19 @@ class InventoryAgent(BaseAgent):
         "be met, can_recover_with_new_order says whether a normal order placed today lands in time. "
         "with_plan_* repeat the walk counting replenishment plan orders (plan_covers_stockout = the plan fixes it); "
         "plan_projection_* come from the plan's own projected on hand. "
-        "peer_agent_findings (if present) come from the safety stock and "
-        "forecast agents for the same item-locations; use them to separate planning causes from execution causes."
+        "peer_agent_findings (if present) come from the safety stock, "
+        "forecast and sourcing agents for the same item-locations; use them to separate planning causes from "
+        "execution causes and from orders missed while the item was not valid."
     )
     suppressed_by = {
         "stockout": ["negative_on_hand"],
         "low_days_of_supply": ["negative_on_hand", "stockout", "stockout_with_inbound", "projected_stockout"],
     }
     peer_triggers = {
-        "stockout": ["safety_stock", "forecast"],
-        "stockout_with_inbound": ["safety_stock"],
-        "projected_stockout": ["safety_stock", "forecast"],
-        "plan_projected_stockout": ["safety_stock"],
+        "stockout": ["safety_stock", "forecast", "sourcing"],
+        "stockout_with_inbound": ["safety_stock", "sourcing"],
+        "projected_stockout": ["safety_stock", "forecast", "sourcing"],
+        "plan_projected_stockout": ["safety_stock", "sourcing"],
         "plan_projection_mismatch": ["forecast"],
         "overstock": ["forecast"],
         "dc_store_imbalance": ["safety_stock"],

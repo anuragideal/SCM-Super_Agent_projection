@@ -106,6 +106,16 @@ class MetricsConfig(BaseModel):
     # A group with no sales at a DC's stores uses its network-wide shares; no sales anywhere -> equal split.
     dc_forecast_split: Literal["sales_share", "equal"] = "sales_share"
     dc_split_lookback_days: int = 28
+    # Item validity / sourcing drops (optional tables item_validity, validity_items)
+    validity_lookback_days: int = Field(default=60, ge=2)
+    validity_carry_days: int = 31             # a status older than the lookback still counts for N more days
+    validity_missing_day: Literal["carry", "lost"] = "carry"   # item absent from a day's file: keep last status | lost
+    validity_short_drop_days: int = 3         # a drop this short is expected to come back
+    validity_assumed_drop_days: int = 3       # usual drop length for an item without earlier drops
+    validity_intermittent_drops: int = 2      # this many drops in the lookback = intermittent
+    validity_regained_days: int = 14          # "regained" for this many days after coming back, then "active"
+    validity_default_lead_time_days: int = 3
+    validity_blocks_plan_orders: bool = True  # planned orders due while the item can't be ordered don't count
 
 
 class MCPConfig(BaseModel):
