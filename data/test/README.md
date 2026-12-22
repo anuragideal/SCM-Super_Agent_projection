@@ -35,10 +35,11 @@ Each file here holds an example row or two so you can see the format. Replace th
 - `validity_items.csv` is the start file: the items to watch, one per row. It rarely changes. Without it,
   every item is watched.
 - `item_validity.csv` is the daily status: one row per item, location and day. `is_valid` and
-  `sourcing_active` take Y/N, 1/0, true/false, valid/invalid or active/inactive. Give about 60 days of
-  history so earlier drops are seen.
+  `sourcing_active` take Y/N, 1/0, true/false, valid/invalid or active/inactive. Only the last 15 days
+  are read (`metrics.validity_lookback_days`).
 - `location_id` is the DC or store. Leave it blank (or leave the column out) when the status is the same everywhere.
-- A row for every day works, and so does a row only on the days the status changes. If your daily file leaves
+- A row for every day works, and so does a row only on the days the status changes
+  (then set `metrics.validity_carry_days`, for example to 365, so an older last change is found). If your daily file leaves
   an item out when it is not valid, set `metrics.validity_missing_day: lost`.
 - See section 14 of `docs/how-it-works.md`.
 

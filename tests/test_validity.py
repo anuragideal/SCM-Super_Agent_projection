@@ -90,9 +90,9 @@ def test_find_drops():
 
 
 def test_status_active_lost_regained_intermittent(tmp_path):
-    rows = (feed("1") + feed("2", off=[0, 1]) + feed("3", off=[3, 4, 5]) + feed("4", off=[8, 9, 20, 21, 22])
-            + feed("5", sourcing_off=range(10)) + feed("6", off=[25, 26]))
-    p = by_item(views(write(tmp_path, rows, dict.fromkeys("1234567", 100))).validity.position(Level.ITEM_STORE))
+    rows = (feed("1") + feed("2", off=[0, 1]) + feed("3", off=[3, 4, 5]) + feed("4", off=[8, 9, 11, 12, 13])
+            + feed("5", sourcing_off=range(10)) + feed("6", off=[12, 13]))
+    p = by_item(views(write(tmp_path, rows, dict.fromkeys("1234567", 100)), validity_regained_days=7).validity.position(Level.ITEM_STORE))
     assert {i: r.supply_status for i, r in p.items()} == {
         "1": "active", "2": "lost", "3": "regained", "4": "regained", "5": "lost", "6": "active", "7": "no_data"}
     assert (p["2"].validity_status, p["2"].sourcing_status) == ("lost", "active")
@@ -108,7 +108,7 @@ def test_status_active_lost_regained_intermittent(tmp_path):
 
 
 async def test_rules_link_drops_to_stockouts(tmp_path):
-    rows = (feed("1", off=[3, 4, 5]) + feed("2", off=[0, 1]) + feed("3", off=[0, 1]) + feed("4", off=[20, 21])
+    rows = (feed("1", off=[3, 4, 5]) + feed("2", off=[0, 1]) + feed("3", off=[0, 1]) + feed("4", off=[12, 13])
             + feed("5", off=range(10)) + feed("6", off=[0]) + feed("7"))
     # 1 empty after a drop; 2 empty by day 5, recovery day 6; 3 plenty; 4 empty, drop long over;
     # 5 long loss, runs out day 11; 6 empty, lost only today; 7 empty, never dropped
@@ -203,20 +203,36 @@ def test_item_missing_from_a_daily_file(tmp_path):
 
 def test_change_log_and_several_sources(tmp_path):
     log = [{"date": ago(n), "item_id": "1", "is_valid": f} for n, f in ((50, "Y"), (6, "N"), (4, "Y"))]
-    r = views(write(tmp_path, log, {"1": 50})).validity.position(Level.ITEM_STORE).iloc[0]
+    r = views(write(tmp_path, log, {"1": 50}), validity_carry_days=60).validity.position(Level.ITEM_STORE).iloc[0]
     assert r.supply_status == "regained" and r.last_drop_days == 2 and r.sourcing_status == "no_data"
     two = feed("1", sourcing_off=[0], source_id="V1") + feed("1", source_id="V2")
     assert views(write(tmp_path, two, {"1": 50})).validity.position(Level.ITEM_STORE).iloc[0].supply_status == "active"
 
 
 def test_past_drops_followed_by_a_stockout(tmp_path):
-    empty = {18, 17}                                                  # drop 20-22 days ago emptied the shelf
+    empty = {9, 8}                                                    # drop 11-13 days ago emptied the shelf
     history = [(ago(n), "1", "1", 0 if n in empty else 20, 0, 0) for n in range(1, 30)]
-    rows = feed("1", off=[8, 9, 20, 21, 22])
+    rows = feed("1", off=[2, 3, 11, 12, 13])
     r = views(write(tmp_path, rows, {"1": 50}, history=history)).validity.position(Level.ITEM_STORE).iloc[0]
     assert r.drops_in_lookback == 2 and r.drops_followed_by_stockout == 1
     r = views(write(tmp_path, rows, {"1": 50})).validity.position(Level.ITEM_STORE).iloc[0]
     assert pd.isna(r.drops_followed_by_stockout)                      # today's stock only: unknown
+
+
+def test_only_the_last_15_days_are_read(tmp_path, monkeypatch):
+    v = views(write(tmp_path, feed("1", off=[13, 12, 11]) + feed("2", off=[20, 19, 18]), {"1": 0, "2": 0}))
+    seen, fetch = [], v.source.fetch
+
+    def spy(table, filters=None, date_from=None, date_to=None):
+        if table == "item_validity":
+            seen.append((date_from, date_to))
+        return fetch(table, filters, date_from, date_to)
+
+    monkeypatch.setattr(v.source, "fetch", spy)
+    p = by_item(v.validity.position(Level.ITEM_STORE))
+    assert seen and set(seen) == {(ago(14), AS_OF)}
+    assert p["1"].days_since_regained == 10                           # a 3-day drop, one vendor lead time ago
+    assert p["2"].drops_in_lookback == 0
 
 
 def test_parse_flags():

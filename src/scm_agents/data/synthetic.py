@@ -429,8 +429,8 @@ class SyntheticDataGenerator:
             self._record("validity_drop_stockout_risk", item, loc, "not valid since yesterday, ~1.5 days of stock")
         for item, loc in take("intermittent_sourcing"):
             set_stock(item, loc, rate_of[(item, loc)] * 25)
-            self._off[(item, loc)] = [("is_valid", 40, 38), ("sourcing_active", 24, 22), ("is_valid", 9, 8)]
-            self._record("intermittent_sourcing", item, loc, "three drops of 2-3 days, enough stock today")
+            self._off[(item, loc)] = [("is_valid", 12, 10), ("sourcing_active", 7, 6)]
+            self._record("intermittent_sourcing", item, loc, "two drops of 2-3 days, enough stock today")
         for item, loc in take("sourcing_lost"):
             set_stock(item, loc, rate_of[(item, loc)] * 40)
             self._off[(item, loc)] = [("sourcing_active", 11, 0)]
@@ -444,7 +444,7 @@ class SyntheticDataGenerator:
                 self._record("validity_drop_stockout_risk", item, dc_ids[-1], "not valid at the DC, ~3 days of stock")
 
     # ------------------------------------------------------------------ item validity
-    def _item_validity(self, items: pd.DataFrame, locations: pd.DataFrame, days: int = 60) -> pd.DataFrame:
+    def _item_validity(self, items: pd.DataFrame, locations: pd.DataFrame, days: int = 15) -> pd.DataFrame:
         """Daily status per item and location: Y everywhere except on the days in ``self._off``."""
         dates = pd.date_range(end=pd.Timestamp(self.as_of), periods=days, freq="D")
         df = pd.MultiIndex.from_product([items.item_id, locations.location_id, dates],
@@ -539,7 +539,7 @@ class SyntheticDataGenerator:
 
 SETTINGS_FILE = "_generator_settings.json"
 #: Bump when the generator adds or changes columns, so existing synthetic folders are rebuilt.
-DATA_VERSION = 5  # 3: items.department; 4: replenishment plan orders + plan projection; 5: item validity
+DATA_VERSION = 6  # 3: items.department; 4: replenishment plan orders + plan projection; 5-6: item validity
 
 
 def generator_settings(cfg: SyntheticConfig) -> str:

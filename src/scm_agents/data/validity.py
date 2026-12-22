@@ -68,7 +68,7 @@ class ValidityTracker:
         m, as_of = self.m, self.v.as_of
         raw = self.v.source.fetch(
             TableName.ITEM_VALIDITY, {"item_id": item_ids},
-            date_from=as_of - timedelta(days=m.validity_lookback_days + m.validity_carry_days), date_to=as_of)
+            date_from=as_of - timedelta(days=m.validity_lookback_days + m.validity_carry_days - 1), date_to=as_of)
         raw = raw[raw.is_valid.notna()].copy()
         if "location_id" not in raw.columns:
             raw["location_id"] = EVERYWHERE
@@ -82,7 +82,7 @@ class ValidityTracker:
         # several rows for one day (e.g. one per vendor): one source that works is enough
         daily = raw.groupby([*_KEYS, "date"])[list(_SIGNALS)].max()
         feed_days = set(raw.date)
-        every_day = pd.date_range(as_of - timedelta(days=m.validity_lookback_days + m.validity_carry_days), as_of)
+        every_day = pd.date_range(as_of - timedelta(days=m.validity_lookback_days + m.validity_carry_days - 1), as_of)
         out = {}
         for signal in _SIGNALS:
             wide = daily[signal].unstack("date").reindex(columns=every_day)

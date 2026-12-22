@@ -103,8 +103,8 @@ metrics:
   dc_forecast_split: sales_share      # DC run-out per WMT item: group forecast x item's % of actual store sales | equal
   dc_split_lookback_days: 28          # days of actual store sales used for each WMT item's sales %
   # Item validity / sourcing drops (needs the optional item_validity table)
-  validity_lookback_days: 60          # how far back drops are looked for
-  validity_carry_days: 31             # a status older than the lookback still counts for N more days
+  validity_lookback_days: 15          # days of status read: longest lead time (vendor 10) + a short drop (3), with room
+  validity_carry_days: 0              # also read N older days for the last known status (files that only list changes)
   validity_missing_day: carry         # item absent from a day's file: carry = keep its last status | lost = not valid
   validity_short_drop_days: 3         # a drop this short is expected to come back by itself
   validity_assumed_drop_days: 3       # usual drop length for an item without earlier drops

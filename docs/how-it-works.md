@@ -428,19 +428,19 @@ Both are optional. Without `item_validity`, the Sourcing agent says that validit
 * **An item can be ordered** on a day when it is valid **and** its sourcing is active. If there is no `sourcing_active` column, validity alone decides.
 * **Location.** A location's own status comes first. If it has none, the status without a location is used. If there is none of those either, a store uses the status at its DC. In that last case the store is only at risk when the DC's own stock can't cover it, because the DC can still ship what it has.
 * **Several sources.** With one row per vendor and day, one vendor that works is enough.
-* **Days without a row** keep the last known status, so a file that only lists changes works too. If your daily file simply leaves out items that are not valid, set `metrics.validity_missing_day: lost`.
+* **Days without a row** keep the last known status, so a file that only lists changes works too. For such a file, set `metrics.validity_carry_days` (for example 365) so that a last change older than 15 days is still found. If your daily file simply leaves out items that are not valid, set `metrics.validity_missing_day: lost`.
 * **Repl groups** (section 12). A store row can be ordered while at least one WMT item of the group can. A DC row is per WMT item and names the group's other items that can still be ordered.
 
 ### The status
 
-A **drop** is a run of days on which the item can't be ordered. The last **60 days** are checked.
+A **drop** is a run of days on which the item can't be ordered. Only the last **15 days** are read. That covers the longest lead time (10 days from the vendor, 2 to 3 from DC to store) plus a 3-day drop, which is as far back as a drop can still explain an empty shelf today. If a lead time is longer than about 11 days, raise `metrics.validity_lookback_days`. Drops more than two weeks apart are not seen together, so they do not count as intermittent.
 
 | Status | Meaning |
 |---|---|
 | Active | Can be ordered today, no recent drop |
 | Lost | Can't be ordered today |
 | Regained | Can be ordered today and came back within the last 14 days |
-| Intermittent (in addition) | 2 or more drops in the 60 days |
+| Intermittent (in addition) | 2 or more drops in the 15 days |
 
 Validity and sourcing each get their own status, and `supply_status` combines them.
 
@@ -456,7 +456,7 @@ Validity and sourcing each get their own status, and `supply_status` combines th
 |---|---|---|
 | Stockout after validity drop | Out of stock now, sells at least 0.5 a day, and the item is lost now or came back no longer ago than its lead time + 2 days | Critical |
 | Validity drop stockout risk | In stock now, but it runs out on or before the recovery day | Critical within the lead time, otherwise High. One step lower at a DC when another item of the repl group can be ordered |
-| Intermittent sourcing | 2 or more drops in 60 days | Medium |
+| Intermittent sourcing | 2 or more drops in 15 days | Medium |
 | Sourcing lost | Can't be ordered today, and neither stockout rule applies | Low for a short drop, Medium for a longer one |
 
 The first rule also says whether the drop **caused** the out-of-stock. If the drop started at least one lead time ago, the missing deliveries explain it. If it is more recent, the shelf was probably running empty for another reason and the drop only delays the refill.
